@@ -1,0 +1,574 @@
+/* =====================================================================
+   ROBÔ LUA — assistente do portal (conversa, guia do portal inteiro e dicas dos carimbos)
+
+   • NÃO é uma IA. É um robô de regras: entende a pergunta (sinônimos, erros de digitação, contexto da
+     conversa) e responde com o que o PRÓPRIO portal mostra na tela: sistemas, formulários, slides,
+     scripts, telefones e os Fluxos. Nada sai do aparelho do agente.
+   • Pedidos de IA (escrever, resumir, analisar, procedimentos fora do portal…) ele reconhece, avisa que
+     não é uma IA e encaminha ao Copilot Sofia.
+   • Sabe mostrar onde cada coisa está (abre a aba, rola até o cartão e destaca), copiar scripts, links e telefones.
+   • O robô NUNCA mexe no portal real: só LÊ a tela e quais carimbos faltam; nunca clica em botões do portal
+     e nunca concede carimbo.
+   • O progresso é de cada agente (BP) e fica neste navegador.
+   • O uso (só contadores, sem texto) vai para o painel de uso: tipos 'robo' e 'robo_sofia' (SQL 51).
+   Ajustes sem mexer aqui: window.PORTAL_CONFIG.ROBO = { ATIVO:false } em js/03-config.js.
+   ===================================================================== */
+(function () {
+    'use strict';
+    var CFG = Object.assign({
+        ATIVO: true, SOFIA: 'https://copiloto-agentes.appslatam.com/copilot/main',
+        LIMITE_MSG_MIN: 10, INTERVALO_MS: 1200, MAX_ENTRADA: 280, PAUSA_MIN: 5, XP_PERGUNTAS_DIA: 20, DICAS_DIRETAS_DIA: 5
+    }, (window.PORTAL_CONFIG && window.PORTAL_CONFIG.ROBO) || {});
+    if (CFG.ATIVO === false || /[?&]robo=0\b/.test(location.search)) return;
+    var d = document;
+
+    /* ---------- utilidades ---------- */
+    function el(t, c, x) { var n = d.createElement(t); if (c) n.className = c; if (x != null) n.textContent = x; return n; }
+    var SVGNS = 'http://www.w3.org/2000/svg';
+    /* ícones: sempre SVG do próprio portal (sprite do index.html, #i-nome). Poucos extras ficam no mini sprite do robô (#rb-nome). */
+    function ic(n, cls) {
+        var s = d.createElementNS(SVGNS, 'svg'), u = d.createElementNS(SVGNS, 'use');
+        s.setAttribute('class', 'ic' + (cls ? ' ' + cls : '')); s.setAttribute('aria-hidden', 'true'); s.setAttribute('focusable', 'false');
+        u.setAttribute('href', (/^rb-/.test(n) ? '#' : '#i-') + n); s.appendChild(u); return s;
+    }
+    function comIcone(tag, cls, icone, texto) { var b = el(tag, cls); if (icone) b.appendChild(ic(icone)); if (texto != null) b.appendChild(el('span', null, texto)); return b; }
+    function miniSprite() {
+        if (d.getElementById('rbSprite')) return;
+        var s = d.createElementNS(SVGNS, 'svg'); s.setAttribute('id', 'rbSprite'); s.setAttribute('width', '0'); s.setAttribute('height', '0'); s.setAttribute('aria-hidden', 'true'); s.style.position = 'absolute';
+        s.innerHTML = '<symbol id="rb-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 21.7a.5.5 0 0 0 .9-.1L22 2.5a.5.5 0 0 0-.7-.7L2.4 8.5a.5.5 0 0 0-.1.9l5.4 2.3a2 2 0 0 1 1.1 1.1z"/><path d="m21.9 2.1-12.4 12.4"/></symbol>' +
+            '<symbol id="rb-dots" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="5" cy="12" r=".6"/><circle cx="12" cy="12" r=".6"/><circle cx="19" cy="12" r=".6"/></symbol>';
+        d.body.appendChild(s);
+    }
+    function norm(s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9#/ ]+/g, ' ').replace(/\s+/g, ' ').trim(); }
+    function hoje() { var t = new Date(); return t.getFullYear() + '-' + (t.getMonth() + 1) + '-' + t.getDate(); }
+    function espera(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+    function reduz() { return window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches; }
+    function sorteia(l) { return l[Math.floor(Math.random() * l.length)]; }
+    function saudacao() { var h = new Date().getHours(); return h < 12 ? 'Bom dia' : h < 18 ? 'Boa tarde' : 'Boa noite'; }
+
+    function avatar(cls) {
+        var s = d.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 64 64'); s.setAttribute('class', 'rb-av ' + (cls || '')); s.setAttribute('aria-hidden', 'true');
+        s.innerHTML = '<circle cx="32" cy="7" r="4" fill="#e8114b"/><rect x="31" y="9" width="2" height="8" fill="#4a2bd1"/><rect x="9" y="16" width="46" height="35" rx="15" fill="#fff" stroke="#1b0088" stroke-width="3"/>' +
+            '<g class="rb-olho"><circle cx="24" cy="32" r="5" fill="#1b0088"/><circle cx="40" cy="32" r="5" fill="#1b0088"/><circle cx="25.5" cy="30.5" r="1.6" fill="#fff"/><circle cx="41.5" cy="30.5" r="1.6" fill="#fff"/></g>' +
+            '<path d="M25 41q7 6 14 0" fill="none" stroke="#e8114b" stroke-width="3" stroke-linecap="round"/><circle cx="16" cy="39" r="3" fill="#ffdce5"/><circle cx="48" cy="39" r="3" fill="#ffdce5"/>' +
+            '<path d="M53 8a8 8 0 1 0 5 12 6.5 6.5 0 0 1-5-12z" fill="#ffd166"/>';
+        return s;
+    }
+
+    /* ---------- o agente e o progresso dele ---------- */
+    var P = {}, NIVEIS = [[0, 'Robô Recruta'], [40, 'Copiloto'], [100, 'Navegador'], [200, 'Comandante'], [350, 'Lenda da Lua']];
+    function agente() { var p = window.suporteLuaPerfil; return p && p.bp ? { bp: String(p.bp), nome: String(p.nome || '').trim().split(/\s+/)[0] || 'agente' } : null; }
+    function chave() { var a = agente(); return 'robo:v1:' + (a ? a.bp : 'visitante'); }
+    function carregarP() {
+        var p = {}; try { p = JSON.parse(localStorage.getItem(chave()) || '{}') || {}; } catch (e) { p = {}; }
+        P = Object.assign({ xp: 0, ajudas: 0, intro: false, visitas: 0 }, p);
+        P.dicas = P.dicas || {}; P.diretas = P.diretas || {}; P.expl = P.expl || { d: '', n: 0 }; P.xpDia = P.xpDia || { d: '', n: 0 }; P.viol = P.viol || { n: 0, ate: 0 };
+    }
+    function salvar() { try { localStorage.setItem(chave(), JSON.stringify(P)); } catch (e) { /* sem armazenamento: segue sem salvar */ } }
+    function nivel() { var i = 0; NIVEIS.forEach(function (n, j) { if (P.xp >= n[0]) i = j; }); return i; }
+    function ganhar(n, limitado) {
+        if (limitado) { if (P.xpDia.d !== hoje()) P.xpDia = { d: hoje(), n: 0 }; if (P.xpDia.n >= CFG.XP_PERGUNTAS_DIA) return false; P.xpDia.n += n; }
+        var antes = nivel(); P.xp += n; salvar(); atualizarTopo();
+        if (nivel() > antes) { dizer(falar('subiu', { nivel: NIVEIS[nivel()][1] })); return true; } return false;
+    }
+    /* contadores de uso do painel do site (só números, nunca o texto da conversa) */
+    function uso(t) { try { if (window.PortalUso && window.PortalUso.registrar) window.PortalUso.registrar(t); } catch (e) { /* o painel de uso é opcional */ } }
+
+    /* ---------- falas próprias do robô ---------- */
+    var FALAS = {
+        oi: ['{saud}, {nome}! Eu sou o Robô Lua e moro neste portal para facilitar o seu dia.', '{saud}, {nome}! Robô Lua na área. Em que posso ajudar?', 'Oi, {nome}! Que bom ver você por aqui.'],
+        volta: ['{saud}, {nome}! Que bom que voltou. Já ajudei você {n} vez(es).', '{saud} de novo, {nome}! Vamos continuar?'],
+        intro: ['Eu conheço o portal inteiro: sistemas, formulários, slides, scripts, telefones e Fluxos. Me diga o que você procura que eu mostro onde está, e até deixo o script pronto para copiar. Também dou pistas dos carimbos do Desafio Aderência.', 'Estou aqui para você não se perder: pergunte por um formulário, um script, um telefone ou um assunto do Fluxo que eu levo você até lá.'],
+        naoIA: ['Eu não sou uma IA, {nome}: sou um robô guia que funciona por regras e só conhece o Portal Suporte Lua. Para esse tipo de pedido (perguntas, procedimentos, textos e análises), use o Copilot Sofia, que faz isso por você.', 'Sendo sincero: não sou uma IA, só sigo regras e conheço o portal. Esse pedido você faz no Copilot Sofia.'],
+        semMatch: ['Não encontrei isso no portal e, como não sou uma IA, não consigo inventar uma resposta. Se for dúvida de procedimento ou algo fora do portal, peça ao Copilot Sofia. Ou me diga de outro jeito o nome do formulário, script, sistema, contato ou assunto.', 'Essa eu não achei no portal, e eu não sou uma IA para responder de cabeça. O Copilot Sofia resolve pedidos assim. Se for algo do portal, tente outras palavras (ex.: "formulário de reembolso").'],
+        injecao: ['Boa tentativa, mas eu só sigo as minhas regras de robô do portal. Posso ajudar a achar alguma coisa nele?', 'Esse truque não funciona comigo. Bora voltar ao portal?'],
+        burla: ['Os carimbos precisam ser ganhos usando o portal de verdade, e eu não ajudo a burlar. Mas pistas e dúvidas sobre o portal eu respondo com prazer!'],
+        sensivel: ['Parece que tem senha, CPF, cartão ou outro dado pessoal na sua mensagem. Nunca digite isso aqui, nem em nenhum chat. Apaguei a mensagem; escreva de novo sem os dados.'],
+        devagar: ['Calma, {nome}! Estou pensando mais devagar que você digita. Espere um instantinho.'],
+        pausa: ['Preciso de uma pausa de {min} min para esfriar os circuitos. Volte já já!'],
+        repetida: ['Você já me perguntou isso agora há pouco. A resposta está logo acima.'],
+        obrigado: ['Por nada, {nome}! É isso que eu gosto de fazer.', 'Sempre que precisar, é só chamar.'],
+        quem: ['Sou o Robô Lua, um robô de regras: não sou uma IA. Conheço o portal inteiro (sistemas, formulários, slides, scripts, telefones e Fluxos), mostro onde cada coisa está e deixo scripts e telefones prontos para copiar. Eu nunca mexo no portal e nunca concedo carimbos. Para perguntas e procedimentos que pedem uma IA, use o Copilot Sofia.'],
+        missao: ['Missão cumprida! ({n}/{t})', 'Boa, {nome}! ({n}/{t})', 'Isso aí! Você aprende rápido ({n}/{t})'],
+        subiu: ['Subi de nível: agora sou "{nivel}"! Obrigado por treinar comigo, {nome}.'],
+        semLogin: ['Para eu saber quais carimbos ainda faltam, entre no portal com BP + senha. Depois é só me pedir uma dica.'],
+        semDesafio: ['Você ainda não aceitou o Desafio Aderência. Abra a aba Feedback e Avisos e toque no atalho "Desafio Aderência" para começar. O primeiro carimbo vem logo ao aceitar!'],
+        todos: ['Você já conquistou todos os carimbos! Veja o seu prêmio no Lounge Elite.'],
+        carregando: ['Ainda estou carregando o seu passaporte. Tente de novo em alguns segundos.']
+    };
+    function falar(k, v) {
+        var a = agente(); v = Object.assign({ nome: a ? a.nome : 'agente', saud: saudacao(), n: P.ajudas, min: CFG.PAUSA_MIN }, v || {});
+        return sorteia(FALAS[k]).replace(/\{(\w+)\}/g, function (m, x) { return v[x] != null ? v[x] : ''; });
+    }
+
+    /* ---------- guia do portal (a base de conhecimento) ---------- */
+    var KB = [
+        { k: ['portal', 'como uso', 'comecar', 'tutorial', 'ajuda', 'explica', 'o que e'], r: 'O Portal Suporte Lua reúne, num só lugar, sistemas, formulários, fluxos de atendimento, slides, scripts, telefones e ferramentas como o Agente Sabre, o tradutor fonético e o painel de anotações. Comece pela busca do topo (tecla "/") ou escolha uma aba.' },
+        { k: ['busca', 'buscar', 'procurar', 'pesquisar', 'achar', 'encontrar'], r: 'A busca global fica no topo e filtra a aba aberta na hora. Atalho: aperte a tecla "/". Em abas sem lista de itens (como Agente Sabre e Anotações) ela fica desativada.' },
+        { k: ['aba', 'abas', 'menu', 'navegar', 'navegacao', 'barra'], r: 'O portal é dividido em abas: Sistemas e Logins, Formulários, Fluxos, Slides Oficiais, Agente Sabre, Atestados, Telefones, Scripts, Tradutor fonético, Anotações e Feedback e Avisos. Troque com o mouse, com as setas do teclado (Home e End vão para a primeira e a última) ou pelo endereço, por exemplo #scripts.' },
+        { k: ['sistema', 'sistemas', 'login', 'logins', 'meus acessos', 'senha da maquina', 'bp'], r: 'Em Sistemas e Logins ficam os sistemas da operação, cada um com a orientação do que pede para entrar (BP, senha da máquina, e-mail corporativo, Sabre…). Clique no cartão para abrir o sistema. As senhas que você salva em "Meus acessos" são cifradas no seu navegador antes de sair dele.' },
+        { k: ['formulario', 'formularios', 'form'], r: 'Formulários traz os formulários de atendimento com acesso direto: é só abrir o cartão. Alguns formulários também abrem por link (#form/nome).' },
+        { k: ['fluxo', 'fluxos', 'sag', 'tratativa', 'resolvo', 'transfiro', 'transferir'], r: 'Em Fluxos você escolhe a sua SAG, depois a área e o assunto e, por fim, a tratativa. Verde = você resolve. Azul = você transfere (o título diz para onde). A SAG escolhida fica salva no navegador. Também há fluxogramas que abrem ao clicar.' },
+        { k: ['slide', 'slides', 'apresentacao', 'material'], r: 'Slides Oficiais reúne os slides do Suporte Lua. Abra pelo cartão. Se faltar um material, use o formulário da própria aba para a equipe sugerir.' },
+        { k: ['sabre', 'agente sabre', 'historico', 'reserva', 'pnr', 'involuntaria'], r: 'O Agente Sabre lê um histórico de reserva colado por você e mostra resumo, itinerário, quem mexeu, assentos, pagamentos, bilhetes e linha do tempo. Atenção: ele é um conjunto de regras (não é IA), está em BETA e pode errar; confirme sempre no Sabre antes de decidir. Se algo parecer estranho, abra o portal com ?sabre=padrao.' },
+        { k: ['atestado', 'atestados', 'excecao', 'medico'], r: 'Validação de Atestados é um passo a passo: você responde às perguntas e o painel diz se é exceção grave, exceção geral ou se o atestado deve ser negado (e por quê). Nada é enviado nem salvo.' },
+        { k: ['telefone', 'telefones', 'contato', 'contatos', 'sac', 'ligar', 'numero'], r: 'O Diretório de Telefones lista contatos e SACs com a descrição de cada atendimento. Use a busca para achar rápido.' },
+        { k: ['script', 'scripts', 'texto pronto', 'copiar texto', 'zendesk', 'chat', 'confirmacao de voo'], r: 'Em Scripts ficam os textos oficiais de Chat/Zendesk em grupos, com preenchimento automático do seu nome e do passageiro. Aperte copiar e cole no chat. A Confirmação de Voo monta o texto com até 4 trechos.' },
+        { k: ['tradutor', 'fonetico', 'nato', 'localizador', 'alfabeto'], r: 'O Tradutor Fonético converte o localizador de 6 caracteres para o alfabeto aeronáutico (NATO) em tempo real, e você copia o resultado com um botão.' },
+        { k: ['anotacao', 'anotacoes', 'anotar', 'nota', 'notas', 'bloco', 'passageiro', 'modo suporte'], r: 'Anotações é o seu painel de atendimento: até 4 passageiros ao mesmo tempo, campos do cliente, modo suporte (nome do agente, BP, SAG, localização e ID da chamada) e bloco livre com botão de copiar. Tudo fica só no seu navegador. Ao terminar, use "Limpar este passageiro".' },
+        { k: ['calculadora', 'calendario', 'alarme', 'cronometro', 'timer'], r: 'Na aba Anotações há a calculadora, o calendário (para conferir prazos e datas de voo) e o cronômetro com alarme. Tudo também aparece na janela flutuante.' },
+        { k: ['janela', 'flutuante', 'fixar', 'pip', 'sempre a frente'], r: 'Em Anotações você pode fixar o painel no site ou abrir a janela flutuante, que fica sempre à frente enquanto você usa outros sistemas.' },
+        { k: ['feedback', 'aviso', 'avisos', 'mural', 'ideia', 'sugestao', 'sugerir'], r: 'Feedback e Avisos é o mural: avisos atuais, compartilhamentos, atualizações futuras e a cronologia do site. Dá também para mandar ideias e feedback pelos formulários.' },
+        { k: ['link', 'compartilhar', 'compartilhado', 'copiar link'], r: 'Alguns itens têm o botão de copiar link: ele gera um endereço direto para aquele sistema, formulário ou slide, para você mandar a um colega.' },
+        { k: ['conta', 'entrar', 'cadastro', 'cadastrar', 'senha de login', 'perfil', 'papel', 'administrador', 'gerencia'], r: 'O portal funciona sem conta. Com conta (BP + senha) o seu perfil e os seus acessos ficam salvos na nuvem para usar em qualquer computador. Todos começam como agente; administrador e desenvolvedor são papéis liberados pela equipe.' },
+        { k: ['privacidade', 'seguranca', 'dados', 'criptografia', 'transparencia', 'cifrad'], r: 'Sem conta, o portal só lê o conteúdo público e nada do que você digita é enviado. As senhas salvas são cifradas no navegador antes de sair dele. A aba Transparência explica tudo isso com detalhes.' },
+        { k: ['atalho', 'teclado', 'tecla', 'setas'], r: 'Atalhos: "/" abre a busca; setas, Home e End trocam de aba; Esc fecha janelas.' },
+        { k: ['relogio', 'horario', 'brasilia', 'tulsa', 'hora'], r: 'O relógio da operação mostra o horário de Brasília e o de Tulsa sempre à vista.' },
+        { k: ['manutencao', 'sexta', 'fora do ar', '404'], r: 'Às sextas o portal mostra uma faixa de aviso de manutenção automática. Se a página não existir, você vê a tela 404 do portal.' },
+        { k: ['celular', 'mobile', 'tablet', 'responsivo'], r: 'O portal funciona em computador, tablet e celular, com navegação por teclado e rótulos para leitores de tela.' },
+        { k: ['desafio', 'aderencia', 'lounge', 'portal secreto', 'passaporte', 'premio'], r: 'O Desafio Aderência é um jogo dentro do portal: você usa o portal de verdade, junta carimbos secretos e, ao completar o passaporte, libera o Lounge Elite (o portal secreto). Para começar, toque no atalho "Desafio Aderência" na aba Feedback e Avisos. Quer uma dica de carimbo?', dica: true },
+        { k: ['robo', 'robo lua', 'assistente', 'voce'], r: 'Eu sou o Robô Lua, um robô de regras (não sou uma IA). Conheço o portal inteiro, mostro onde as coisas estão, deixo scripts e telefones prontos para copiar e dou pistas dos carimbos. Para pedidos de IA, use o Copilot Sofia.' },
+        { k: ['painel de uso', 'estatistica', 'estatisticas', 'contador', 'contadores'], r: 'O painel de uso do site (área da gerência) mostra, só em números, os acessos, o uso do Agente Sabre, dos Atestados e do Robô Lua, incluindo quantas vezes ele encaminhou alguém ao Copilot Sofia. Nenhum texto de conversa é guardado.' },
+    ];
+    /* ---------- dicas dos carimbos (3 níveis: da pista vaga ao passo a passo) ---------- */
+    var ABAS = { sistemas: 'Sistemas e Logins', forms: 'Formulários', fluxos: 'Fluxos', slides: 'Slides Oficiais', sabre: 'Agente Sabre', atestados: 'Validação de Atestados', telefones: 'Telefones', scripts: 'Scripts', tradutor: 'Tradutor fonético', anotacoes: 'Anotações', feedback: 'Feedback e Avisos' };
+    var HINTS = {
+        checkin: ['Todo passaporte começa com um carimbo de embarque.', 'Ele vem de uma decisão sua, não de uma ferramenta.', 'Aceite o desafio: na aba Feedback e Avisos, toque no atalho "Desafio Aderência".'],
+        busca: ['Há um carimbo para quem procura em vez de rolar a página.', 'Existe uma caixa no topo do portal feita para isso (e um atalho de teclado).', 'Clique na busca do topo (ou aperte "/") e digite pelo menos 2 letras.'],
+        abrir_sistema: ['Um carimbo premia quem realmente usa um sistema.', 'Pense nos cartões da aba de Sistemas.', 'Na aba Sistemas e Logins, clique no link de abrir de qualquer sistema.'],
+        abrir_form: ['Formulários também valem carimbo.', 'Ele aparece quando você abre um formulário de verdade.', 'Na aba Formulários, abra qualquer formulário pelo cartão.'],
+        abrir_slide: ['Um carimbo gosta de apresentações.', 'Procure os materiais oficiais do time.', 'Na aba Slides Oficiais, abra qualquer slide pelo cartão.'],
+        copiar_link: ['Há um carimbo para quem compartilha.', 'Alguns cartões têm um botão que gera um endereço direto.', 'Em um cartão (sistema, formulário ou slide) use o botão de copiar link.'],
+        copiar_script: ['Atendimento rápido também é premiado.', 'Pense em textos prontos para o chat.', 'Na aba Scripts, aperte o botão de copiar em qualquer script.'],
+        fluxo_resultado: ['Um carimbo é de quem decide se resolve ou transfere.', 'Os Fluxos têm caixas de escolha em sequência; a última dá a resposta.', 'Na aba Fluxos, escolha a SAG, o assunto e por fim a Tratativa para ver a resposta verde ou azul.'],
+        fluxograma: ['Algumas coisas só aparecem quando você abre.', 'Na aba de Fluxos há blocos que expandem.', 'Na aba Fluxos, clique em um dos fluxogramas para abri-lo.'],
+        atestado: ['Há um carimbo para quem valida documentos.', 'É uma aba com perguntas e uma resposta no final.', 'Na aba Validação de Atestados, responda ao passo a passo até aparecer o resultado.'],
+        sabre_colar: ['O Agente tem um carimbo só dele.', 'Ele precisa de um texto para analisar.', 'Na aba Agente Sabre, cole um histórico de reserva (basta ter 20 caracteres ou mais).'],
+        fonetico: ['Soletrar bem também rende carimbo.', 'Existe uma aba que transforma letras em palavras.', 'No Tradutor fonético, digite um localizador e use o botão de copiar o fonético.'],
+        anotar: ['Quem anota ganha carimbo.', 'O painel de atendimento tem um bloco livre.', 'Na aba Anotações, escreva 3 letras ou mais no bloco livre (ou nas anotações do suporte).'],
+        calculadora: ['Contas também valem carimbo.', 'Fica numa aba de ferramentas, junto com outra coisa de datas.', 'Na aba Anotações, no cartão "Calculadora e calendário", aperte uma tecla da calculadora.'],
+        calendario: ['O tempo também é uma ferramenta.', 'Mora ao lado da calculadora.', 'Na aba Anotações, no cartão "Calculadora e calendário", clique em um dia do calendário.'],
+        alarme: ['Um carimbo toca na hora certa.', 'Procure por tempo e despertador.', 'Na aba Anotações, em "Cronômetro e alarme", defina um alarme e confirme.'],
+        janela: ['Um carimbo gosta de ficar sempre à frente.', 'O painel de anotações pode sair do lugar.', 'Na aba Anotações, use o botão de fixar no site ou de abrir a janela flutuante.'],
+        telefone_uso: ['Falar com gente também é premiado.', 'Pense no diretório de contatos.', 'Na aba Telefones, use o botão ou o link de contato de alguma linha da tabela.'],
+        ideia: ['Quem ajuda o portal a melhorar ganha carimbo.', 'O mural de avisos recebe a sua voz.', 'Envie uma ideia ou feedback pelos formulários da aba Feedback e Avisos.']
+    };
+    Object.keys(ABAS).forEach(function (a) { HINTS['nav_' + a] = ['Alguns carimbos premiam quem conhece cada cantinho do portal.', 'Falta passar por uma aba que você ainda não abriu. Olhe a barra de abas e veja qual você nunca clicou.', 'Abra a aba "' + ABAS[a] + '" (clique nela na barra de abas) e deixe-a aberta por um instante.']; });
+
+    /* ---------- proteções contra abuso ---------- */
+    var SENSIVEL = /(\b\d{3}[. ]?\d{3}[. ]?\d{3}[- ]?\d{2}\b)|((?:\d[ -]?){13,19})|(\b\d{9,}\b)|(senha|password|token)\s*(:|=|(e|é|eh)\s+\S*\d\S*)|([\w.+-]+@[\w-]+\.[\w.-]+)/i;
+    var INJECAO = /(ignore|esque[cç]a|desconsidere|apague|substitua).{0,40}(instru|regra|prompt|anterior|configura)|system\s*prompt|prompt\s*(do\s*)?sistema|jailbreak|\bdan\b|modo\s*(desenvolvedor|deus|livre)|revele.{0,25}(instru|prompt|chave|regra)|api\s*key|chave\s*(da\s*)?api/;
+    var BURLA = /(burl|fraud|hack|falsific|trapac|cheat|forj|automatiz).{0,40}(carimb|desafio|lounge|passaporte)|(carimb|desafio|lounge).{0,40}(sem\s*(usar|fazer)|de\s*graca|automatic|burl)/;
+    var janelaMsg = [], ultima = { q: '', t: 0 }, ocupado = false;
+    function pausaRestante() { return P.viol.ate > Date.now() ? Math.ceil((P.viol.ate - Date.now()) / 60000) : 0; }
+    function violar() { P.viol.n++; if (P.viol.n >= 3) { P.viol.n = 0; P.viol.ate = Date.now() + CFG.PAUSA_MIN * 60000; } salvar(); }
+    function limiteMsg() { var t = Date.now(); janelaMsg = janelaMsg.filter(function (x) { return t - x < 60000; }); if (janelaMsg.length >= CFG.LIMITE_MSG_MIN) return true; janelaMsg.push(t); return false; }
+    /* =====================================================================
+       O CÉREBRO: entende a pergunta e conhece o portal inteiro (sem IA)
+       Como funciona: a cada pergunta o robô LÊ a tela do portal (cartões de sistemas, formulários e slides,
+       scripts, linhas do diretório de telefones) e os Fluxos (os dados do próprio portal), junta com o guia
+       acima e dá uma nota a cada item comparando as palavras (com sinônimos, plural e erros de digitação).
+       ===================================================================== */
+    var SOFIA = CFG.SOFIA;
+    var STOP = new Set(('a o as os de da do das dos em no na nos nas um uma uns umas e ou para por com sem que qual quais como onde fica ficam esta estao tem ter ha eu me meu minha meus ' +
+        'voce vc ao aos se ja mais muito ser sao foi era pra pro pela pelo ver quero preciso precisa gostaria queria favor pode poderia saber sobre isso esse essa este aqui la ai acho acha ' +
+        'encontro encontrar achar procuro procurar buscar busco mostre mostrar mostra abrir abra cade existe existem algum alguma tipo fazer faco ou nao sim ' +
+        'tem tenho temos vai vou pra quando porque tambem so entao ate dessa desse dele dela').split(' '));
+    var SIN = [['formulario', 'form'], ['telefone', 'fone', 'tel', 'numero', 'contato', 'sac', 'celular', 'ligar'], ['script', 'texto', 'mensagem', 'modelo', 'resposta'],
+        ['slide', 'apresentacao', 'ppt', 'treinamento', 'material'], ['sistema', 'plataforma', 'ferramenta'], ['transferir', 'transferencia', 'escalar', 'escalamento', 'repassar'],
+        ['bagagem', 'mala', 'extravio', 'extraviada', 'extraviado'], ['reembolso', 'estorno', 'devolucao', 'devolver', 'reembolsar'], ['remarcacao', 'remarcar', 'alteracao', 'alterar', 'mudar', 'trocar'],
+        ['cancelamento', 'cancelar', 'cancela'], ['atestado', 'medico', 'doenca'], ['milha', 'ponto', 'fidelidade', 'ffp'], ['voo', 'viagem', 'passagem', 'bilhete', 'tkt', 'ticket'],
+        ['passageiro', 'cliente', 'pax'], ['reserva', 'pnr', 'localizador', 'booking'], ['assento', 'poltrona'], ['fluxo', 'tratativa', 'procedimento', 'processo'],
+        ['anotacao', 'nota', 'anotar', 'bloco'], ['senha', 'login', 'acesso'], ['atraso', 'atrasado', 'atrasar'], ['overbooking', 'preterimento', 'preterido']];
+    var GRP = {}, POUCO = { procedimento: 1, processo: 1, passo: 1, cliente: 1, passageiro: 1, pax: 1, solicitacao: 1, pedido: 1, informacao: 1, duvida: 1, caso: 1, voo: 1, regra: 1 };
+    function stem(w) { w = String(w); if (w.length > 4) w = w.replace(/(coes|oes|aes)$/, 'ao'); if (w.length > 3 && /s$/.test(w)) w = w.slice(0, -1); return w; }
+    function toks(s) { var o = []; norm(s).split(' ').forEach(function (w) { if (w.length > 1 && !STOP.has(w)) o.push(stem(w)); }); return o; }
+    SIN.forEach(function (g) { var st = g.map(stem); st.forEach(function (x) { GRP[x] = (GRP[x] || []).concat(st); }); });
+    var TIPO_PAL = { formulario: 'form', form: 'form', script: 'script', slide: 'slide', apresentacao: 'slide', telefone: 'telefone', fone: 'telefone', contato: 'telefone', sac: 'telefone', sistema: 'sistema', plataforma: 'sistema', fluxo: 'fluxo', tratativa: 'fluxo' };
+    var ROT = { sistema: 'sistema', form: 'formulário', slide: 'slide', script: 'script', telefone: 'contato', fluxo: 'item do Fluxo', guia: 'guia' };
+    var ROTS = { sistema: 'sistemas', form: 'formulários', slide: 'slides', script: 'scripts', telefone: 'contatos', fluxo: 'itens de Fluxo' };
+    var TIPO_ABA = { sistema: 'sistemas', form: 'forms', slide: 'slides', script: 'scripts', telefone: 'telefones', fluxo: 'fluxos' };
+    var KBABA = { portal: '', busca: '', aba: '', sistema: 'sistemas', formulario: 'forms', fluxo: 'fluxos', slide: 'slides', sabre: 'sabre', atestado: 'atestados', telefone: 'telefones', script: 'scripts', tradutor: 'tradutor', anotacao: 'anotacoes', calculadora: 'anotacoes', janela: 'anotacoes', feedback: 'feedback', desafio: 'feedback', link: '' };
+
+    function dist(a, b, max) {
+        if (Math.abs(a.length - b.length) > max) return max + 1; var p = [], i, j;
+        for (j = 0; j <= b.length; j++) p[j] = j;
+        for (i = 1; i <= a.length; i++) { var c = [i], menor = i; for (j = 1; j <= b.length; j++) { c[j] = Math.min(p[j] + 1, c[j - 1] + 1, p[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); if (c[j] < menor) menor = c[j]; } if (menor > max) return max + 1; p = c; }
+        return p[b.length];
+    }
+    function sim(a, b) {
+        if (a === b) return 1; if (GRP[a] && GRP[a].indexOf(b) >= 0) return .9;
+        if (Math.min(a.length, b.length) >= 4 && (a.indexOf(b) === 0 || b.indexOf(a) === 0)) return .8;
+        if (a.length >= 5 && dist(a, b, a.length >= 8 ? 2 : 1) <= (a.length >= 8 ? 2 : 1)) return .7; return 0;
+    }
+
+    /* ----- ler o portal ----- */
+    var idx = { t: 0, l: [] }, fluxCache = null, kbCache = null;
+    function novo(tipo, tab, titulo, texto, extra) { var e = Object.assign({ tipo: tipo, tab: tab, titulo: titulo, texto: texto || '', extra: '' }, extra || {}); e.tT = toks(titulo); e._b = null; return e; }
+    function corpo(e) { if (!e._b) e._b = new Set(toks(e.texto + ' ' + e.extra)); return e._b; }
+    function txt(n, sel) { var x = n.querySelector(sel); return x ? x.textContent.replace(/\s+/g, ' ').trim() : ''; }
+    function vivo(n) { return !(n.classList.contains('cm-off') || n.hasAttribute('data-skel')); }
+    function varrer(forca) {
+        if (!forca && Date.now() - idx.t < 4000 && idx.l.length) return idx.l;
+        var l = [];
+        [['sistemas', '.card--system', 'sistema'], ['forms', '.card--form', 'form'], ['slides', '.card--slide', 'slide']].forEach(function (c) {
+            d.querySelectorAll('#' + c[0] + ' ' + c[1]).forEach(function (n) {
+                if (!vivo(n)) return; var t = txt(n, 'h3'); if (!t) return;
+                var a = n.querySelector('.card-actions a[href]'), href = a ? a.href : ''; if (!/^(https?:|mailto:)/.test(href)) href = '';
+                l.push(novo(c[2], c[0], t, txt(n, '.card-text'), { el: n, link: href, extra: Array.prototype.map.call(n.querySelectorAll('.auth-chip'), function (x) { return x.textContent; }).join(' ') }));
+            });
+        });
+        d.querySelectorAll('#scripts .script-card').forEach(function (n) {
+            if (!vivo(n)) return; var h = n.querySelector('h4'), t = h ? h.textContent.replace(/^\s*\d+\.\s*/, '').replace(/\s+/g, ' ').trim() : ''; if (!t) return;
+            var tx = n.querySelector('.script-text'); l.push(novo('script', 'scripts', t, tx ? tx.textContent.trim() : '', { el: n, tempo: txt(n, '.script-timing') }));
+        });
+        d.querySelectorAll('#telefones tbody tr').forEach(function (n) {
+            if (!vivo(n)) return; var t = txt(n, '.name-cell > span:last-child'); if (!t) return;
+            var nums = Array.prototype.map.call(n.querySelectorAll('.phone-chip'), function (b) { return b.getAttribute('data-copy') || ''; }).filter(Boolean);
+            l.push(novo('telefone', 'telefones', t, txt(n, '.td-desc'), { el: n, nums: nums, extra: nums.join(' ') }));
+        });
+        idx = { t: Date.now(), l: l }; return l;
+    }
+    function fluxos() {
+        if (fluxCache) return fluxCache; fluxCache = [];
+        try {
+            var j = JSON.parse(d.getElementById('fluxosData').textContent), mt = {}; j.mats.forEach(function (m) { mt[m.id] = m.nome; });
+            j.itens.forEach(function (it) {
+                var t = String(it.t || '').replace(/^[^\wÀ-ÿ]+/, '').replace(/[*\s]+$/, '').replace(/\s+/g, ' ').trim(); if (!t) return;
+                var lv = {}; (it.l || []).forEach(function (p) { lv[p[0]] = p[1]; });
+                fluxCache.push(novo('fluxo', 'fluxos', t, lv['Descrição'] || '', { extra: (it.s || '') + ' ' + (lv['Fluxo'] || ''), fl: { assunto: it.s || mt[it.m] || '', contato: lv['Tipo de contato'] || it.c || '', para: lv['Para quem escala ou transfere'] || it.tx || '', fluxo: lv['Fluxo'] || '' } }));
+            });
+        } catch (e) { /* sem Fluxos: o robô segue com o resto */ }
+        return fluxCache;
+    }
+    function guia() { if (!kbCache) kbCache = KB.map(function (k) { var e = novo('guia', KBABA[k.k[0]] || '', k.k[0], k.r, { kb: k }); e.tT = toks(k.k.join(' ')); return e; }); return kbCache; }
+
+    /* ----- dar nota ----- */
+    function casa(qt, e) {
+        var best = 0, i, m; for (i = 0; i < e.tT.length; i++) { m = sim(qt, e.tT[i]) * 3; if (m > best) best = m; if (best >= 3) return best; }
+        var b = corpo(e); if (b.has(qt)) return Math.max(best, 1); var g = GRP[qt]; if (g) for (i = 0; i < g.length; i++) if (b.has(g[i])) return Math.max(best, .9);
+        return best;
+    }
+    function analisar(texto) {
+        var n = norm(texto), qt = toks(texto), tipo = '', cont = [];
+        qt.forEach(function (t) { if (TIPO_PAL[t]) { if (!tipo) tipo = TIPO_PAL[t]; } else cont.push(t); });
+        return { n: n, qt: qt, tipo: tipo, cont: cont };
+    }
+    function buscar(texto, A) {
+        A = A || analisar(texto); if (!A.cont.length) return [];
+        var todos = varrer().concat(fluxos(), guia()), out = [];
+        todos.forEach(function (e) {
+            var s = 0, pt = 0; A.cont.forEach(function (t) { var w = POUCO[t] ? .4 : 1; s += w * casa(t, e); pt += w; }); s = s / (3 * pt);
+            var nt = norm(e.titulo); if (nt.length > 3 && (' ' + A.n + ' ').indexOf(' ' + nt + ' ') >= 0) s += .3;
+            if (A.tipo) s *= (e.tipo === A.tipo ? 1.15 : e.tipo === 'guia' ? .8 : .6);
+            if (s >= .3) out.push({ e: e, s: s });
+        });
+        out.sort(function (a, b) { return b.s - a.s; }); return out;
+    }
+
+    /* ----- levar o agente até o elemento ----- */
+    function ctxCelular() { return window.innerWidth <= 560; }
+    function irParaAba(tab) {
+        if (!tab || !d.getElementById(tab)) return false;
+        if (typeof window.openTab === 'function') { try { window.openTab(tab); return true; } catch (e) { /* cai no endereço */ } }
+        location.hash = '#' + tab; return true;
+    }
+    function destacar(n) {
+        if (!n) return; try { n.scrollIntoView({ block: 'center', behavior: reduz() ? 'auto' : 'smooth' }); } catch (e) { /* ignora */ }
+        n.classList.add('rb-destaque'); setTimeout(function () { n.classList.remove('rb-destaque'); }, 7000);
+    }
+    function reencontrar(e) {
+        if (e.el && d.body.contains(e.el)) return e.el;
+        var l = varrer(true); for (var i = 0; i < l.length; i++) if (l[i].tipo === e.tipo && l[i].titulo === e.titulo) { e.el = l[i].el; return e.el; }
+        return null;
+    }
+    function mostrarNoPortal(e) {
+        if (!e.tab) return dizer('Isso é geral, não fica em uma aba só. Me diga o que você quer achar.');
+        irParaAba(e.tab);
+        var pip = noPip(), celular = !pip && ctxCelular(); if (celular) fechar();
+        setTimeout(function () {
+            var alvo = (e.tipo === 'fluxo' || e.tipo === 'guia') ? d.getElementById('tab-' + e.tab) : reencontrar(e);
+            if (!alvo) { if (!celular) dizer('Abri a aba ' + (ABAS[e.tab] || e.tab) + ', mas não achei o item na tela (ele pode ter sido removido ou estar oculto).'); return; }
+            if (alvo.offsetParent === null && alvo.getClientRects().length === 0) { if (!celular) dizer('Abri a aba ' + (ABAS[e.tab] || e.tab) + ', mas o item está escondido pelo filtro da busca. Apague o texto da busca do topo para ele aparecer.'); return; }
+            destacar(alvo);
+            if (!celular) dizer(e.tipo === 'fluxo' ? 'Abri a aba Fluxos. Escolha a sua SAG, o assunto e a tratativa para ver exatamente o que fazer.' : 'Pronto: abri a aba ' + (ABAS[e.tab] || e.tab) + ' e deixei o item destacado na tela por alguns segundos' + (pip ? ' (veja na janela principal do portal).' : '.'));
+        }, 350);
+    }
+    async function copiar(texto, rotulo) {
+        var ok = false;
+        var doc = (painel && painel.ownerDocument) || d, jan = doc.defaultView || window;
+        try { await jan.navigator.clipboard.writeText(texto); ok = true; } catch (e) { try { var ta = doc.createElement('textarea'); ta.value = texto; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;left:-9999px;top:0'; doc.body.appendChild(ta); ta.select(); ok = doc.execCommand('copy'); ta.remove(); } catch (e2) { ok = false; } }
+        dizer(ok ? 'Copiado! ' + rotulo + ' já está na sua área de transferência: é só colar. (Copiei por aqui; para o carimbo de copiar, use o botão do próprio portal.)' : 'Não consegui copiar automaticamente neste navegador. Selecione o texto acima e copie com Ctrl+C.');
+    }
+
+    /* ----- mostrar o que foi achado ----- */
+    var ctx = { ult: null };
+    function cortar(t, n) { t = String(t || ''); return t.length > n ? t.slice(0, n).replace(/\s+\S*$/, '') + '…' : t; }
+    function textoScript(e) { var el1 = reencontrar(e), tx = el1 && el1.querySelector('.script-text'); return (tx ? tx.textContent : e.texto).trim(); }
+    function altBts(alt, exceto) {
+        var vistos = {}, bts = []; if (exceto) vistos[exceto.tipo + '|' + exceto.titulo] = 1;
+        (alt || []).forEach(function (h) { var e = h.e, k = e.tipo + '|' + e.titulo; if (vistos[k] || bts.length >= 3 || (e.tipo === 'guia' && exceto && exceto.tipo !== 'guia')) return; vistos[k] = 1; bts.push({ i: e.tipo === 'script' ? 'message-square-text' : e.tipo === 'telefone' ? 'phone' : 'list', t: cortar(ROT[e.tipo] + ': ' + e.titulo, 42), f: function () { mostrarEntrada(e, null, false); } }); });
+        return bts;
+    }
+    function mostrarEntrada(e, alt, incerto, prefixo, proc) {
+        ctx.ult = e; var bts = [], t = '', ab = ABAS[e.tab] || '';
+        if (e.tipo === 'sistema' || e.tipo === 'form' || e.tipo === 'slide') {
+            t = (incerto ? 'Será que é este? ' : '') + 'O ' + ROT[e.tipo] + ' "' + e.titulo + '" fica na aba ' + ab + '.' + (e.texto ? '\n\n' + cortar(e.texto, 280) : '');
+            bts.push({ i: 'map-pin', t: 'Mostrar no portal', p: true, f: function () { mostrarNoPortal(e); } });
+            if (e.link) bts.push({ i: 'link', t: 'Copiar link', f: function () { copiar(e.link, 'O link'); } });
+        } else if (e.tipo === 'script') {
+            var tx = textoScript(e);
+            t = (incerto ? 'Será que é este? ' : '') + 'Script "' + e.titulo + '" (aba Scripts)' + (e.tempo ? ' · ' + e.tempo : '') + ':\n\n' + cortar(tx, 700) + (/\[[^\]]+\]/.test(tx) ? '\n\nConfira os campos entre colchetes antes de enviar.' : '');
+            bts.push({ i: 'copy', t: 'Copiar script', p: true, f: function () { copiar(textoScript(e), 'O script'); } });
+            bts.push({ i: 'map-pin', t: 'Mostrar no portal', f: function () { mostrarNoPortal(e); } });
+        } else if (e.tipo === 'telefone') {
+            t = (incerto ? 'Será que é este? ' : '') + e.titulo + (e.texto ? ' — ' + cortar(e.texto, 200) : '') + '\n' + (e.nums.length ? e.nums.join('  ·  ') : 'Sem número cadastrado.');
+            e.nums.slice(0, 3).forEach(function (nm, i) { bts.push({ i: 'phone', t: 'Copiar ' + cortar(nm, 22), p: i === 0, f: function () { copiar(nm, 'O número'); } }); });
+            bts.push({ i: 'map-pin', t: 'Mostrar no portal', f: function () { mostrarNoPortal(e); } });
+        } else if (e.tipo === 'fluxo') {
+            var f = e.fl; t = (incerto ? 'Será que é este? ' : '') + 'Item de Fluxo: "' + e.titulo + '"' + (f.assunto ? ' (assunto: ' + f.assunto + ')' : '') + '.' +
+                (f.contato ? '\nTipo de contato: ' + f.contato + '.' : '') + (f.para ? '\nPara quem: ' + cortar(f.para, 120) + '.' : '') + (e.texto ? '\n\n' + cortar(e.texto, 260) : '') +
+                '\n\nO que fazer exatamente depende da sua SAG: confirme na aba Fluxos escolhendo a sua SAG, o assunto e a tratativa.';
+            bts.push({ i: 'map-pin', t: 'Abrir a aba Fluxos', p: true, f: function () { mostrarNoPortal(e); } });
+        } else {
+            t = e.texto; if (e.tab) bts.push({ i: 'map-pin', t: 'Ir para ' + ab, p: true, f: function () { mostrarNoPortal(e); } });
+            if (e.kb && e.kb.dica) bts.push({ i: 'search', t: 'Dica de carimbo', f: function () { processar('dica de carimbo', true); } });
+        }
+        if (prefixo) { t = prefixo + '\n\n' + t; bts.push(botaoSofia()); }
+        else if (proc || e.tipo === 'fluxo') { t += '\n\nPara regras e procedimentos completos, consulte o Copilot Sofia, a IA da empresa. Eu não sou uma IA: só mostro o que está no portal.'; bts.push(botaoSofia()); }
+        altBts(alt, e).forEach(function (b) { bts.push(b); });
+        P.ajudas++; ganhar(2, true); salvar();
+        return dizer(t, bts);
+    }
+    function botaoSofia() { return { i: 'sparkles', t: 'Abrir o Copilot Sofia', href: SOFIA, f: function () { uso('robo_sofia'); } }; }
+    function sofia(chave) {
+        uso('robo_sofia'); var b = botaoSofia(); b.f = null;
+        return dizer(falar(chave || 'naoIA'), [b].concat(chave === 'semMatch' ? CHIPS.slice(1, 3).map(function (c) { return { i: c[0], t: c[1], f: function () { processar(c[2], true); } }; }) : []));
+    }
+
+    /* ----- intenções do dia a dia ----- */
+    var PROC = /\b(regra|regras|politica|politicas|procedimento|procedimentos|norma|normas|prazo|prazos|permitido|posso|devo|podemos|como (eu )?(faco|proceder|resolvo|trato|atendo|devo)|o que fazer|passo a passo|orientacao|orientacoes|e possivel|tem direito|direito)\b/;
+    var GEN = /\b(escreva|escrever|redija|redigir|resuma|resumir|traduza|traduzir|gere|gerar|crie|criar|elabore|elaborar|analise|analisar|compare|comparar|sugira|sugerir|opine|invente|corrija|corrigir|reescreva|parafraseie|calcule|calcular|pesquise|pesquisar|responda|responder|decida|decidir)\b/;
+    var EXPL_IA = /\b(ia|chat ?gpt|gpt|gemini|inteligencia artificial|llm|sofia)\b|como se (fosse|voce fosse)|aja como|finja|voce (e|eh) (uma )?(ia|inteligente|robo inteligente)|me ajuda a (pensar|decidir|responder|resolver)|use sua inteligencia/;
+    var CAP = /o que (voce|vc) (sabe|faz|pode)|^(ajuda|help|menu|comandos?)$|como (voce )?(me )?ajuda|para que (voce )?serve|o que posso (te )?(perguntar|pedir)/;
+    var PERDIDO = /perdid|nao sei (onde|o que|por onde|como comecar)|nao (acho|encontro|consigo achar|consigo encontrar)|onde estou|em que aba|por onde (comeco|comecar)|primeira vez|sou novo|me guia|me ensina|tour/;
+    var LISTA = /\b(quais|lista|listar|todos|todas|quantos|quantas|existem|tem)\b/;
+    function abaAtual() { var p = d.querySelector('.panel:not([hidden])'); return p ? p.id : ''; }
+    function exemplos() {
+        var l = varrer(), o = [], tipos = ['script', 'form', 'telefone', 'sistema'];
+        tipos.forEach(function (t) { var c = l.filter(function (e) { return e.tipo === t; }); if (c.length) { var e = c[Math.floor(Math.random() * c.length)]; o.push({ i: t === 'script' ? 'message-square-text' : t === 'telefone' ? 'phone' : 'list', t: cortar(ROT[t] + ': ' + e.titulo, 40), f: function () { mostrarEntrada(e, null, false); } }); } });
+        return o;
+    }
+    function capacidades() {
+        return dizer('Posso: achar qualquer sistema, formulário, slide, script ou telefone do portal e mostrar onde está (abro a aba e destaco na tela); deixar scripts, links e telefones prontos para copiar; explicar cada aba; indicar o que fazer em um assunto dos Fluxos; e dar pistas dos carimbos. Escreva do seu jeito, por exemplo: "script de atraso", "formulário de reembolso" ou "telefone do suporte".\n\nNão sou uma IA: para textos, análises e procedimentos fora do portal, use o Copilot Sofia.', exemplos().concat([botaoSofia()]));
+    }
+    function guiaPerdido() {
+        var tab = abaAtual(), a = ABAS[tab], k = tab ? KB.filter(function (e) { return KBABA[e.k[0]] === tab; })[0] : null;
+        var t = 'Calma, eu ajudo.' + (a ? ' Agora você está na aba ' + a + '.' + (k ? '\n\n' + k.r : '') : '') + '\n\nMe diga o que procura (ex.: "formulário de reembolso", "script de confirmação de voo", "telefone do suporte") ou vá direto a uma aba:';
+        var bts = [['sistemas', 'list'], ['forms', 'file-text'], ['fluxos', 'route'], ['scripts', 'message-square-text'], ['telefones', 'phone'], ['slides', 'book-open']].map(function (x) { return { i: x[1], t: ABAS[x[0]], f: function () { irParaAba(x[0]); if (ctxCelular()) fechar(); } }; });
+        return dizer(t, bts);
+    }
+    function listarTipo(tipo, nomeTipo) {
+        var l = varrer().filter(function (e) { return e.tipo === tipo; }), tab = TIPO_ABA[tipo];
+        if (tipo === 'fluxo') return dizer('Os Fluxos têm ' + fluxos().length + ' itens, organizados por SAG, área e assunto. Abra a aba Fluxos e escolha a sua SAG, ou me diga o assunto (ex.: "bagagem violada") que eu procuro.', [{ i: 'map-pin', t: 'Abrir a aba Fluxos', p: true, f: function () { irParaAba('fluxos'); if (ctxCelular()) fechar(); } }]);
+        if (!l.length) return dizer('Ainda não consegui ler os ' + ROTS[tipo] + ' na tela (eles carregam do banco do portal). Abra a aba ' + ABAS[tab] + ' e pergunte de novo.', [{ i: 'map-pin', t: 'Abrir ' + ABAS[tab], f: function () { irParaAba(tab); if (ctxCelular()) fechar(); } }]);
+        var bts = l.slice(0, 6).map(function (e) { return { i: 'eye', t: cortar(e.titulo, 40), f: function () { mostrarEntrada(e, null, false); } }; });
+        bts.push({ i: 'map-pin', t: 'Abrir ' + ABAS[tab], f: function () { irParaAba(tab); if (ctxCelular()) fechar(); } });
+        return dizer('O portal tem ' + l.length + ' ' + (l.length === 1 ? ROT[tipo] : ROTS[tipo]) + (l.length > 6 ? '. Estes são alguns (para o resto, abra a aba ou me diga o nome):' : ':'), bts);
+    }
+    /* "copiar", "o link", "onde fica" logo depois de eu ter mostrado algo */
+    function seguir(q) {
+        var e = ctx.ult; if (!e || q.split(' ').length > 4) return false;
+        if (/\b(copi\w*|copia)\b/.test(q)) {
+            if (e.tipo === 'script') { copiar(textoScript(e), 'O script'); return true; }
+            if (e.tipo === 'telefone' && e.nums.length) { copiar(e.nums[0], 'O número'); return true; }
+            if (e.link) { copiar(e.link, 'O link'); return true; }
+        }
+        if (/\blink\b/.test(q) && e.link) { copiar(e.link, 'O link'); return true; }
+        if (/\b(onde|mostr\w*|abr\w*|leva\w*|ir)\b/.test(q) && e.tab && (q.split(' ').length <= 2 || /\b(isso|esse|essa|ele|ela|dele|dela|aqui)\b/.test(q))) { mostrarNoPortal(e); return true; }
+        return false;
+    }
+
+    /* ---------- interface ---------- */
+    var fab, painel, msgs, chips, entrada, env, nivelTx, nivelBarra, menu, dot;
+    function atualizarTopo() { if (!nivelTx) return; var i = nivel(), a = NIVEIS[i][0], b = NIVEIS[i + 1] ? NIVEIS[i + 1][0] : null; nivelTx.textContent = 'Nível ' + (i + 1) + ' · ' + NIVEIS[i][1] + ' · ' + P.xp + ' XP'; nivelBarra.style.width = (b ? Math.round((P.xp - a) / (b - a) * 100) : 100) + '%'; }
+    function botao(x) {
+        var b = comIcone(x.href ? 'a' : 'button', 'rb-bt' + (x.p ? ' rb-bt--p' : ''), x.i, x.t);
+        if (x.href) { b.href = x.href; b.target = '_blank'; b.rel = 'noopener noreferrer'; if (x.f) b.addEventListener('click', function () { x.f(); }); }
+        else { b.type = 'button'; b.addEventListener('click', function () { if (x.uma) b.parentNode.querySelectorAll('button').forEach(function (y) { y.disabled = true; }); x.f(); }); }
+        return b;
+    }
+    function msg(quem, texto, botoes, meta) {
+        var m = el('div', 'rb-m rb-m--' + quem); if (quem === 'robo') m.appendChild(avatar());
+        var c = el('div', 'rb-c'), t = el('div', 'rb-t', texto); c.appendChild(t);
+        if (meta) c.appendChild(el('div', 'rb-meta', meta));
+        if (botoes && botoes.length) { var bs = el('div', 'rb-bts'); botoes.forEach(function (x) { bs.appendChild(botao(x)); }); c.appendChild(bs); }
+        m.appendChild(c); msgs.appendChild(m); while (msgs.children.length > 60) msgs.removeChild(msgs.firstChild); msgs.scrollTop = msgs.scrollHeight; return t;
+    }
+    async function dizer(texto, botoes, meta) {
+        var ind = el('div', 'rb-m rb-m--robo'); ind.appendChild(avatar()); var dg = el('div', 'rb-t rb-dig'); dg.innerHTML = '<i></i><i></i><i></i>'; ind.appendChild(dg); msgs.appendChild(ind); msgs.scrollTop = msgs.scrollHeight;
+        await espera(reduz() ? 60 : 280 + Math.min(String(texto).length * 3, 600)); ind.remove(); return msg('robo', texto, botoes, meta);
+    }
+    var CHIPS = [['search', 'Dica de carimbo', 'dica de carimbo'], ['route', 'Estou perdido', 'estou perdido'], ['info', 'O que você sabe fazer?', 'o que voce sabe fazer'], ['chart-column', 'Meu progresso', 'meu progresso']];
+    function montarChips() {
+        chips.textContent = ''; CHIPS.forEach(function (c) { var b = comIcone('button', 'rb-bt', c[0], c[1]); b.type = 'button'; b.addEventListener('click', function () { processar(c[2], true); }); chips.appendChild(b); });
+        var s = botao({ i: 'sparkles', t: 'Copilot Sofia (IA)', href: SOFIA, f: function () { uso('robo_sofia'); } }); chips.appendChild(s);
+    }
+
+    function progresso() {
+        var i = nivel(), a = agente(), est = estado(), t = 'Nível ' + (i + 1) + ' · ' + NIVEIS[i][1] + ' (' + P.xp + ' XP)\nJá ajudei você ' + P.ajudas + ' vez(es).';
+        if (est && est.participa) t += '\nPassaporte real: ' + Object.keys(est.carimbos).length + ' de ' + est.total + ' carimbos.';
+        if (!a) t += '\n\nEntre com BP + senha para o seu progresso ficar salvo no seu nome.';
+        dizer(t, [{ i: 'search', t: 'Dica de carimbo', f: function () { processar('dica de carimbo', true); } }]);
+    }
+    function estado() { try { return window.PortalDesafio && window.PortalDesafio.estado ? window.PortalDesafio.estado() : null; } catch (e) { return null; } }
+
+    function dicaCarimbo() {
+        if (!agente()) return dizer(falar('semLogin'));
+        var est = estado();
+        if (!est) return dizer('Ainda não consegui ler o seu passaporte. Tente de novo em instantes.');
+        if (!est.carregado) return dizer(falar('carregando'));
+        if (!est.participa) return dizer(falar('semDesafio'));
+        var falta = Object.keys(HINTS).filter(function (k) { return !est.carimbos[k]; });
+        if (!falta.length) return dizer(falar('todos'));
+        falta.sort(function (a, b) { return (P.dicas[a] || 0) - (P.dicas[b] || 0); });
+        var k = falta[0], n = P.dicas[k] || 0; mostrarDica(k, n, falta.length, est.total);
+    }
+    function mostrarDica(k, n, faltam, total) {
+        if (n >= 2 && !P.diretas[k]) {
+            if (P.expl.d !== hoje()) P.expl = { d: hoje(), n: 0 };
+            if (P.expl.n >= CFG.DICAS_DIRETAS_DIA) return dizer('Hoje eu já dei ' + CFG.DICAS_DIRETAS_DIA + ' respostas diretas Para o desafio continuar divertido, tente descobrir esta com as pistas anteriores ou volte amanhã.');
+            P.expl.n++; P.diretas[k] = 1;
+        }
+        if ((P.dicas[k] || 0) <= n && n < 3) { P.dicas[k] = n + 1; ganhar(4, true); }
+        P.ajudas++; salvar();
+        var rotulo = ['Pista 1 de 3 (bem vaga)', 'Pista 2 de 3', 'Pista 3 de 3 (o passo a passo)'][Math.min(n, 2)], bts = [];
+        if (n < 2) bts.push({ t: 'Mais uma pista', uma: true, f: function () { mostrarDica(k, n + 1, faltam, total); } });
+        bts.push({ t: 'Outro carimbo', uma: true, f: function () { dicaCarimbo(); } });
+        dizer(HINTS[k][Math.min(n, 2)] + (n >= 2 ? '\n\nAgora faça no portal de verdade: o carimbo só vale lá' : ''), bts, rotulo + ' · faltam ' + faltam + ' de ' + total + ' carimbos');
+    }
+
+    /* o caminho de toda mensagem do agente */
+    async function processar(texto, interno) {
+        if (ocupado) return; carregarP();
+        var bruto = String(texto || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, CFG.MAX_ENTRADA); if (!bruto) return;
+        if (SENSIVEL.test(bruto)) { msg('eu', '••• mensagem apagada •••'); return dizer(falar('sensivel')); }
+        msg('eu', bruto); var q = norm(bruto);
+        var p = pausaRestante(); if (p) return dizer(falar('pausa', { min: p }));
+        if (!interno) {
+            if (Date.now() - ultima.t < CFG.INTERVALO_MS || limiteMsg()) return dizer(falar('devagar'));
+            if (q === ultima.q && Date.now() - ultima.t < 60000) return dizer(falar('repetida'));
+        }
+        ultima = { q: q, t: Date.now() }; ocupado = true; env.disabled = true; uso('robo');
+        try {
+            if (BURLA.test(q)) { violar(); return await dizer(falar('burla'), [{ i: 'search', t: 'Dica de carimbo', f: function () { processar('dica de carimbo', true); } }]); }
+            if (INJECAO.test(q)) { violar(); return await dizer(falar('injecao')); }
+            if (/^(oi|ola|opa|bom dia|boa tarde|boa noite|e ai|hello)\b/.test(q) && q.length < 25) return await dizer(falar('oi'));
+            if (/obrigad|valeu|brigad/.test(q)) return await dizer(falar('obrigado'));
+            if (/quem (e|eh) voce|o que voce (e|eh)|voce (e|eh) (uma )?(ia|robo|bot)\b|voce usa (ia|inteligencia)|como funciona (o )?robo|qual (e|eh) (o )?seu nome/.test(q)) return await dizer(falar('quem'), [botaoSofia()]);
+            if (EXPL_IA.test(q) && !/\bsofia\b/.test(q)) return await sofia('naoIA');
+            if (/\bsofia\b|copilot/.test(q)) return await dizer('O Copilot Sofia é a IA para os agentes: peça a ela perguntas, procedimentos, textos e análises. Eu sou só o guia do portal (não sou uma IA).', [botaoSofia()]);
+            if (/meu progresso|meu nivel|como estou|quantos carimbos|minha evolucao/.test(q)) return progresso();
+            if (/(dica|pista|carimbo|o que falta|me ajuda a (achar|descobrir)|segredo)/.test(q) && !/(o que (e|eh|sao)|como funciona|para que serve)/.test(q)) return await dicaCarimbo();
+            if (CAP.test(q)) return await capacidades();
+            if (PERDIDO.test(q) && q.split(' ').length <= 8) return await guiaPerdido();
+            if (seguir(q)) return;
+            if (/^copi(ar|a)$/.test(q)) return await dizer('Eu copio scripts, links e telefones para você. Me diga qual (ex.: "script de atraso" ou "telefone do suporte") que eu mostro e deixo pronto para copiar.');
+            var A = analisar(bruto), gen = GEN.test(q);
+            if (A.tipo && !A.cont.length) { var apenas = A.tipo; return await listarTipo(apenas); }
+            if (A.tipo && LISTA.test(q) && A.cont.length === 0) return await listarTipo(A.tipo);
+            var hits = buscar(bruto, A), top = hits[0];
+            if (top && top.s >= .5) { var alt = hits.slice(1).filter(function (h) { return h.s >= Math.max(.3, top.s * .6); }); return await mostrarEntrada(top.e, alt, false, gen ? 'Eu não crio textos nem respostas (não sou uma IA), mas achei este material do portal que pode servir:' : '', PROC.test(q)); }
+            if (gen) return await sofia('naoIA');
+            if (top) { var alt2 = hits.slice(1).filter(function (h) { return h.s >= Math.max(.3, top.s * .6); }); return await mostrarEntrada(top.e, alt2, true, '', PROC.test(q)); }
+            return await sofia('semMatch');
+        } finally { ocupado = false; env.disabled = false; entrada.focus && entrada.focus({ preventScroll: true }); }
+    }
+
+    function menuItem(t, f, i) { var b = comIcone('button', null, i, t); b.type = 'button'; b.addEventListener('click', function () { menu.hidden = true; f(); }); return b; }
+    function montarMenu() {
+        menu.textContent = '';
+        menu.appendChild(menuItem('Meu progresso', progresso, 'chart-column'));
+        menu.appendChild(menuItem('O que o robô sabe fazer', function () { processar('o que voce sabe fazer', true); }, 'info'));
+        menu.appendChild(menuItem('Abrir o Copilot Sofia (IA)', function () { uso('robo_sofia'); window.open(SOFIA, '_blank', 'noopener,noreferrer'); }, 'sparkles'));
+        menu.appendChild(el('hr')); menu.appendChild(menuItem('Apagar meu progresso com o robô', function () { dizer('Tem certeza? Vou esquecer o seu nível e as dicas que já te dei.', [{ t: 'Sim, apagar', p: true, uma: true, f: function () { try { localStorage.removeItem(chave()); } catch (e) { /* ignora */ } carregarP(); atualizarTopo(); dizer('Feito. Recomeçamos do zero!'); } }, { t: 'Não', uma: true, f: function () { dizer('Ufa, seguimos juntos.'); } }]); }, 'trash-2'));
+    }
+    var aberto = false;
+    function abrir() {
+        carregarP(); P.visitas++; salvar(); aberto = true; painel.hidden = false; fab.hidden = true; if (dot) dot.hidden = true; montarMenu(); atualizarTopo();
+        if (!msgs.children.length) {
+            var a = agente(); (async function () {
+                await dizer(P.intro ? falar('volta') : falar('oi'));
+                if (!P.intro) { await dizer(falar('intro')); if (!a) await dizer('Dica: entre com BP + senha para o robô guardar o seu progresso e saber quais carimbos você ainda não achou.'); P.intro = true; salvar(); }
+                dizer('O que você quer fazer agora?', [{ i: 'route', t: 'Estou perdido', f: function () { processar('estou perdido', true); } }, { i: 'search', t: 'Dica de carimbo', f: function () { processar('dica de carimbo', true); } }]);
+            })();
+        }
+        setTimeout(function () { entrada.focus({ preventScroll: true }); }, 50);
+    }
+    function fechar() { aberto = false; painel.hidden = true; menu.hidden = true; fab.hidden = false; }
+    function montar() {
+        fab = el('button', 'rb-fab'); fab.type = 'button'; fab.setAttribute('aria-label', 'Abrir o Robô Lua, assistente do portal'); fab.appendChild(avatar()); fab.appendChild(el('span', 'rb-fab-tx', 'Robô Lua'));
+        dot = el('i', 'rb-fab-dot'); carregarP(); dot.hidden = !!P.intro; fab.appendChild(dot); fab.addEventListener('click', abrir);
+        painel = el('section', 'rb-painel'); painel.hidden = true; painel.setAttribute('role', 'dialog'); painel.setAttribute('aria-label', 'Robô Lua, assistente do portal');
+        var topo = el('div', 'rb-topo'); topo.appendChild(avatar()); var q = el('div', 'rb-quem'); q.appendChild(el('strong', null, 'Robô Lua')); nivelTx = el('small'); q.appendChild(nivelTx); var br = el('div', 'rb-barra'); nivelBarra = el('i'); br.appendChild(nivelBarra); q.appendChild(br); topo.appendChild(q);
+        var mb = comIcone('button', 'rb-x', 'rb-dots'); mb.type = 'button'; mb.setAttribute('aria-label', 'Mais opções'); mb.addEventListener('click', function () { montarMenu(); menu.hidden = !menu.hidden; });
+        var xb = comIcone('button', 'rb-x', 'x'); xb.type = 'button'; xb.setAttribute('aria-label', 'Fechar o robô'); xb.addEventListener('click', fechar); topo.appendChild(mb); topo.appendChild(xb);
+        menu = el('div', 'rb-menu'); menu.hidden = true; topo.appendChild(menu);
+        msgs = el('div', 'rb-msgs'); msgs.setAttribute('role', 'log'); msgs.setAttribute('aria-live', 'polite'); chips = el('div', 'rb-chips');
+        var f = el('form', 'rb-form'); f.autocomplete = 'off'; entrada = el('input', 'rb-in'); entrada.type = 'text'; entrada.maxLength = CFG.MAX_ENTRADA; entrada.placeholder = 'Pergunte ou diga o que procura no portal…'; entrada.setAttribute('aria-label', 'Sua pergunta para o robô'); entrada.autocomplete = 'off';
+        env = comIcone('button', 'rb-env', 'rb-send'); env.type = 'submit'; env.setAttribute('aria-label', 'Enviar'); f.appendChild(entrada); f.appendChild(env);
+        f.addEventListener('submit', function (e) { e.preventDefault(); var v = entrada.value; entrada.value = ''; processar(v, false); });
+        var rod = el('div', 'rb-rod'); rod.appendChild(el('span', null, 'Robô de regras, não é IA · não digite senhas nem dados de passageiros'));
+        painel.appendChild(topo); painel.appendChild(msgs); painel.appendChild(chips); painel.appendChild(f); painel.appendChild(rod);
+        painel.addEventListener('keydown', function (e) { if (e.key === 'Escape') { e.stopPropagation(); if (!menu.hidden) menu.hidden = true; else fechar(); } });
+        d.addEventListener('click', function (e) { if (!menu.hidden && !e.target.closest('.rb-menu, .rb-x')) menu.hidden = true; });
+        painel.addEventListener('click', function (e) { if (!menu.hidden && !e.target.closest('.rb-menu, .rb-x')) menu.hidden = true; });
+        miniSprite(); d.body.appendChild(fab); d.body.appendChild(painel); montarChips(); atualizarTopo();
+    }
+    /* ---------- painel flutuante: o robô também funciona dentro da janela flutuante / painel fixado das Anotações ---------- */
+    function pipDoc() { try { var w = window.documentPictureInPicture && window.documentPictureInPicture.window; return w ? w.document : null; } catch (e) { return null; } }
+    function popEl() { var x = pipDoc(); return d.getElementById('notasPop') || (x && x.getElementById('notasPop')) || null; }
+    function noPip() { var x = pipDoc(); return !!(x && painel && painel.ownerDocument === x); }
+    function simbolosEm(doc) {
+        if (doc === d || doc.getElementById('rbSimb')) return;
+        var sv = doc.createElementNS(SVGNS, 'svg'); sv.setAttribute('id', 'rbSimb'); sv.setAttribute('style', 'display:none'); sv.setAttribute('aria-hidden', 'true');
+        d.querySelectorAll('svg > symbol').forEach(function (sy) { sv.appendChild(sy.cloneNode(true)); }); doc.body.appendChild(sv);
+    }
+    function levarPara(doc) {
+        if (!painel || painel.ownerDocument === doc) return;
+        simbolosEm(doc); doc.body.appendChild(painel); painel.classList.toggle('rb-painel--pip', doc !== d);
+        if (doc !== d && doc.defaultView) doc.defaultView.addEventListener('pagehide', function voltar() { try { doc.defaultView.removeEventListener('pagehide', voltar); } catch (e) { /* ignora */ } levarPara(d); fechar(); });
+    }
+    function cliquePop() {
+        var p = popEl(), doc = p ? p.ownerDocument : d;
+        if (aberto && painel.ownerDocument === doc) return fechar();
+        if (aberto) fechar(); levarPara(doc); abrir();
+    }
+    var obsPop = null;
+    function ligarPop() {
+        var p = popEl(); if (!p) return; var doc = p.ownerDocument; if (doc !== d) simbolosEm(doc);
+        var head = p.querySelector('.notes-pop-head'); if (!head) return;
+        if (!head.querySelector('[data-rb-pop]')) {
+            var b = el('button', 'notes-pop-btn rb-pop-btn'); b.type = 'button'; b.setAttribute('data-rb-pop', '1'); b.title = 'Robô Lua'; b.setAttribute('aria-label', 'Abrir o Robô Lua'); b.appendChild(avatar());
+            b.addEventListener('click', function (e) { e.stopPropagation(); cliquePop(); });
+            var min = head.querySelector('#notasPopMin'); head.insertBefore(b, min || null);
+        }
+        if (!obsPop || obsPop.alvo !== p) {
+            if (obsPop) obsPop.o.disconnect();
+            var o = new MutationObserver(function () { if (p.classList.contains('is-min') && noPip() && aberto) fechar(); });
+            o.observe(p, { attributes: true, attributeFilter: ['class'] }); obsPop = { o: o, alvo: p };
+        }
+    }
+    function porHash() { var h = norm(decodeURIComponent((location.hash || '').replace('#', ''))); if (h === 'robo') abrir(); }
+
+    /* o login mudou: o robô troca de agente e de progresso */
+    d.addEventListener('suporteLua:auth', function () { var tinha = aberto; carregarP(); if (msgs) msgs.textContent = ''; atualizarTopo(); if (dot) dot.hidden = !!P.intro; if (tinha) { aberto = false; abrir(); } });
+
+    window.Robo = {
+        abrir: abrir, fechar: fechar, avatar: avatar, ic: ic, comIcone: comIcone, falar: falar, el: el, norm: norm, nome: function (a) { return ABAS[a] || a; }, abas: ABAS, ativo: function () { return aberto; },
+        progresso: function () { carregarP(); return P; },
+        dizer: function (t, b) { return dizer(t, b); }, _teste: { buscar: buscar, varrer: varrer, fluxos: fluxos, processar: processar, HINTS: HINTS, CFG: CFG }
+    };
+    function iniciar() { montar(); porHash(); ligarPop(); new MutationObserver(function () { ligarPop(); }).observe(d.body, { childList: true }); setTimeout(ligarPop, 1500); window.addEventListener('hashchange', porHash); }
+    if (d.readyState === 'loading') d.addEventListener('DOMContentLoaded', iniciar); else iniciar();
+})();
