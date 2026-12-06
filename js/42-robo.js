@@ -1,0 +1,925 @@
+/* =====================================================================
+   ROBÔ LUA — assistente do portal (conversa, guia do portal inteiro e dicas dos carimbos)
+
+   • O "pensamento" tem DUAS camadas. 1) Regras locais: entendem a pergunta (sinônimos, erros de digitação,
+     contexto) e respondem com o que o PRÓPRIO portal mostra na tela: sistemas, formulários, slides, scripts,
+     telefones e os Fluxos. Nada sai do aparelho. 2) IA (Groq, openai/gpt-oss-120b): só entra quando as regras
+     não bastam, só para agente logado, e SEMPRE através da função de servidor "robo-ia" (supabase/functions/robo-ia).
+     A chave da IA vive só no servidor (segredo GROQ_API_KEY); este arquivo nunca tem chave.
+   • Travas da IA aqui no navegador: só logado, pergunta curta, bloqueio de dados sensíveis e de injeção de prompt,
+     limite por minuto/dia, intervalo mínimo, tempo máximo, resposta exibida só como texto (nunca HTML) e botão
+     para o agente desligar a IA. As travas de verdade (limites, bloqueio, cota, filtros) ficam no servidor e no banco.
+   • Pedidos fora do escopo (textos criativos, procedimentos fora do portal…) a IA recusa e encaminha ao Copilot Sofia.
+   • Sabe mostrar onde cada coisa está (abre a aba, rola até o cartão e destaca), copiar scripts, links e telefones.
+   • O robô NUNCA mexe no portal real: só LÊ a tela e quais carimbos faltam; nunca clica em botões do portal
+     e nunca concede carimbo.
+   • O progresso é de cada agente (BP) e fica neste navegador.
+   • O uso (só contadores, sem texto) vai para o painel de uso: tipos 'robo' e 'robo_sofia' (SQL 51).
+   • Resultados que o agente marca como "não ajudou", e perguntas sem resposta, vão para a fila do painel do DESENVOLVEDOR (SQL 53).
+   Ajustes sem mexer aqui: window.PORTAL_CONFIG.ROBO = { ATIVO:false } em js/03-config.js.
+   ===================================================================== */
+(function () {
+    'use strict';
+    var CFG = Object.assign({
+        ATIVO: true, SOFIA: 'https://centro-de-asistencia.appslatam.com/main',
+        LIMITE_MSG_MIN: 10, INTERVALO_MS: 1200, MAX_ENTRADA: 280, PAUSA_MIN: 5, XP_PERGUNTAS_DIA: 20, DICAS_DIRETAS_DIA: 5,
+        /* IA (as travas reais ficam no servidor; estas só evitam chamadas inúteis) */
+        IA_ATIVA: true, IA_FUNCAO: 'robo-ia', IA_LIMITE_MIN: 3, IA_LIMITE_DIA: 25, IA_INTERVALO_MS: 4000, IA_TIMEOUT_MS: 28000, IA_MAX_CTX: 4, IA_MAX_RESP: 1200
+    }, (window.PORTAL_CONFIG && window.PORTAL_CONFIG.ROBO) || {});
+    if (CFG.ATIVO === false || /[?&]robo=0\b/.test(location.search)) return;
+    var d = document;
+
+    /* ---------- utilidades ---------- */
+    function el(t, c, x) { var n = d.createElement(t); if (c) n.className = c; if (x != null) n.textContent = x; return n; }
+    var SVGNS = 'http://www.w3.org/2000/svg';
+    /* ícones: sempre SVG do próprio portal (sprite do index.html, #i-nome). Poucos extras ficam no mini sprite do robô (#rb-nome). */
+    function ic(n, cls) {
+        var s = d.createElementNS(SVGNS, 'svg'), u = d.createElementNS(SVGNS, 'use');
+        s.setAttribute('class', 'ic' + (cls ? ' ' + cls : '')); s.setAttribute('aria-hidden', 'true'); s.setAttribute('focusable', 'false');
+        u.setAttribute('href', (/^rb-/.test(n) ? '#' : '#i-') + n); s.appendChild(u); return s;
+    }
+    function comIcone(tag, cls, icone, texto) { var b = el(tag, cls); if (icone) b.appendChild(ic(icone)); if (texto != null) b.appendChild(el('span', null, texto)); return b; }
+    function miniSprite() {
+        if (d.getElementById('rbSprite')) return;
+        var s = d.createElementNS(SVGNS, 'svg'); s.setAttribute('id', 'rbSprite'); s.setAttribute('width', '0'); s.setAttribute('height', '0'); s.setAttribute('aria-hidden', 'true'); s.style.position = 'absolute';
+        s.innerHTML = '<symbol id="rb-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 21.7a.5.5 0 0 0 .9-.1L22 2.5a.5.5 0 0 0-.7-.7L2.4 8.5a.5.5 0 0 0-.1.9l5.4 2.3a2 2 0 0 1 1.1 1.1z"/><path d="m21.9 2.1-12.4 12.4"/></symbol>' +
+            '<symbol id="rb-dots" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="5" cy="12" r=".6"/><circle cx="12" cy="12" r=".6"/><circle cx="19" cy="12" r=".6"/></symbol>';
+        d.body.appendChild(s);
+    }
+    function norm(s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9#/ ]+/g, ' ').replace(/\s+/g, ' ').trim(); }
+    function hoje() { var t = new Date(); return t.getFullYear() + '-' + (t.getMonth() + 1) + '-' + t.getDate(); }
+    function espera(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+    function reduz() { return window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches; }
+    function sorteia(l) { return l[Math.floor(Math.random() * l.length)]; }
+    function saudacao() { var h = new Date().getHours(); return h < 12 ? 'Bom dia' : h < 18 ? 'Boa tarde' : 'Boa noite'; }
+
+    function avatar(cls) {
+        var s = d.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 64 64'); s.setAttribute('class', 'rb-av ' + (cls || '')); s.setAttribute('aria-hidden', 'true');
+        s.innerHTML = '<circle cx="32" cy="7" r="4" fill="#e8114b"/><rect x="31" y="9" width="2" height="8" fill="#4a2bd1"/><rect x="9" y="16" width="46" height="35" rx="15" fill="#fff" stroke="#1b0088" stroke-width="3"/>' +
+            '<g class="rb-olho"><circle cx="24" cy="32" r="5" fill="#1b0088"/><circle cx="40" cy="32" r="5" fill="#1b0088"/><circle cx="25.5" cy="30.5" r="1.6" fill="#fff"/><circle cx="41.5" cy="30.5" r="1.6" fill="#fff"/></g>' +
+            '<path d="M25 41q7 6 14 0" fill="none" stroke="#e8114b" stroke-width="3" stroke-linecap="round"/><circle cx="16" cy="39" r="3" fill="#ffdce5"/><circle cx="48" cy="39" r="3" fill="#ffdce5"/>' +
+            '<path d="M53 8a8 8 0 1 0 5 12 6.5 6.5 0 0 1-5-12z" fill="#ffd166"/>';
+        return s;
+    }
+
+    /* ---------- o agente e o progresso dele ---------- */
+    var P = {}, NIVEIS = [[0, 'Robô Recruta'], [40, 'Copiloto'], [100, 'Navegador'], [200, 'Comandante'], [350, 'Lenda da Lua']];
+    function agente() { var p = window.suporteLuaPerfil; return p && p.bp ? { bp: String(p.bp), nome: String(p.nome || '').trim().split(/\s+/)[0] || 'agente' } : null; }
+    function chave() { var a = agente(); return 'robo:v1:' + (a ? a.bp : 'visitante'); }
+    function carregarP() {
+        var p = {}; try { p = JSON.parse(localStorage.getItem(chave()) || '{}') || {}; } catch (e) { p = {}; }
+        P = Object.assign({ xp: 0, ajudas: 0, intro: false, visitas: 0 }, p);
+        P.ia = P.ia || { d: '', n: 0 }; P.iaOff = !!P.iaOff; P.iaAviso = !!P.iaAviso; P.dicas = P.dicas || {}; P.diretas = P.diretas || {}; P.expl = P.expl || { d: '', n: 0 }; P.xpDia = P.xpDia || { d: '', n: 0 }; P.viol = P.viol || { n: 0, ate: 0 };
+    }
+    function salvar() { try { localStorage.setItem(chave(), JSON.stringify(P)); } catch (e) { /* sem armazenamento: segue sem salvar */ } }
+    function nivel() { var i = 0; NIVEIS.forEach(function (n, j) { if (P.xp >= n[0]) i = j; }); return i; }
+    function ganhar(n, limitado) {
+        if (limitado) { if (P.xpDia.d !== hoje()) P.xpDia = { d: hoje(), n: 0 }; if (P.xpDia.n >= CFG.XP_PERGUNTAS_DIA) return false; P.xpDia.n += n; }
+        var antes = nivel(); P.xp += n; salvar(); atualizarTopo();
+        if (nivel() > antes) { dizer(falar('subiu', { nivel: NIVEIS[nivel()][1] })); return true; } return false;
+    }
+    /* contadores de uso do painel do site (só números, nunca o texto da conversa) */
+    function uso(t) { try { if (window.PortalUso && window.PortalUso.registrar) window.PortalUso.registrar(t); } catch (e) { /* o painel de uso é opcional */ } }
+
+    /* ---------- falas próprias do robô ---------- */
+    var FALAS = {
+        oi: ['{saud}, {nome}! Eu sou o Robô Lua e moro neste portal para facilitar o seu dia.', '{saud}, {nome}! Robô Lua na área. Em que posso ajudar?', 'Oi, {nome}! Que bom ver você por aqui.'],
+        volta: ['{saud}, {nome}! Que bom que voltou. Já ajudei você {n} vez(es).', '{saud} de novo, {nome}! Vamos continuar?'],
+        intro: ['Eu conheço o portal inteiro: sistemas, formulários, slides, scripts, telefones e Fluxos. Me diga o que você procura que eu mostro onde está, e até deixo o script pronto para copiar. Também dou pistas dos carimbos do Desafio Aderência.', 'Estou aqui para você não se perder: pergunte por um formulário, um script, um telefone ou um assunto do Fluxo que eu levo você até lá.'],
+        naoIA: ['Esse pedido foge do que eu faço, {nome}: eu só ajudo com o Portal Suporte Lua (achar sistemas, formulários, scripts, telefones, Fluxos e dicas). Para perguntas e procedimentos fora do portal, textos e análises, use o Copilot Sofia.', 'Isso eu não faço, {nome}: fico só no Portal Suporte Lua. Esse pedido você faz no Copilot Sofia.'],
+        semMatch: ['Não encontrei isso no portal e agora não consigo usar a IA para ajudar. Se for dúvida de procedimento ou algo fora do portal, peça ao Copilot Sofia. Ou me diga de outro jeito o nome do formulário, script, sistema, contato ou assunto.', 'Essa eu não achei no portal. O Copilot Sofia resolve pedidos assim. Se for algo do portal, tente outras palavras (ex.: "formulário de reembolso").'],
+        iaAviso: ['Aviso rápido: quando as minhas regras não bastam, eu uso uma IA para entender melhor a sua pergunta. Só a sua pergunta (curta, sem nome nem BP) e trechos públicos do portal vão para ela; nada é guardado pelo portal. Ela pode errar, então confirme no portal ou no Copilot Sofia antes de agir. Para desligar, use o menu (três pontinhos).'],
+        iaLimiteDia: ['Hoje já usei a IA {n} vezes para você, {nome}. Para não sobrecarregar o sistema, ela descansa até amanhã. Eu continuo achando sistemas, formulários, scripts e telefones do portal.'],
+        iaLimiteMin: ['Calma, {nome}! A IA precisa de um respiro: tente de novo em {s} segundos.'],
+        iaLimiteGlobal: ['A IA do portal chegou ao limite de hoje para todos os agentes. Volto a usá-la amanhã; por enquanto sigo com as minhas regras.'],
+        iaBloqueada: ['A IA ficou indisponível para o seu acesso por um tempo (uso fora do esperado). Eu continuo ajudando a achar coisas no portal.'],
+        iaDesligada: ['A IA está desligada no momento (pelo portal ou por você). Eu respondo só com as regras e com o que o portal mostra.'],
+        iaErro: ['Não consegui falar com a IA agora. Tento de novo se você repetir a pergunta; enquanto isso, veja o que achei no portal ou peça ao Copilot Sofia.'],
+        iaConteudo: ['Essa pergunta tem algo que não posso enviar à IA (dado pessoal, senha ou tentativa de mudar as minhas regras). Reescreva só com a dúvida sobre o portal, sem dados de passageiros.'],
+        iaSemLogin: ['Para usar a IA, entre no portal com BP + senha. Sem login eu respondo só com as regras.'],
+        injecao: ['Boa tentativa, mas eu só sigo as minhas regras de robô do portal. Posso ajudar a achar alguma coisa nele?', 'Esse truque não funciona comigo. Bora voltar ao portal?'],
+        burla: ['Os carimbos precisam ser ganhos usando o portal de verdade, e eu não ajudo a burlar. Mas pistas e dúvidas sobre o portal eu respondo com prazer!'],
+        sensivel: ['Parece que tem senha, CPF, cartão ou outro dado pessoal na sua mensagem. Nunca digite isso aqui, nem em nenhum chat. Apaguei a mensagem; escreva de novo sem os dados.'],
+        devagar: ['Calma, {nome}! Estou pensando mais devagar que você digita. Espere um instantinho.'],
+        pausa: ['Preciso de uma pausa de {min} min para esfriar os circuitos. Volte já já!'],
+        repetida: ['Você já me perguntou isso agora há pouco. A resposta está logo acima.'],
+        obrigado: ['Por nada, {nome}! É isso que eu gosto de fazer.', 'Sempre que precisar, é só chamar.'],
+        quem: ['Sou o Robô Lua. Funciono com regras que leem o portal inteiro (sistemas, formulários, slides, scripts, telefones e Fluxos) e, quando a regra não basta, uso uma IA com várias travas de segurança, só para dúvidas do portal. A IA pode errar. Eu nunca mexo no portal e nunca concedo carimbos. Para procedimentos oficiais e pedidos fora do portal, use o Copilot Sofia.'],
+        missao: ['Missão cumprida! ({n}/{t})', 'Boa, {nome}! ({n}/{t})', 'Isso aí! Você aprende rápido ({n}/{t})'],
+        subiu: ['Subi de nível: agora sou "{nivel}"! Obrigado por treinar comigo, {nome}.'],
+        semLogin: ['Para eu saber quais carimbos ainda faltam, entre no portal com BP + senha. Depois é só me pedir uma dica.'],
+        semDesafio: ['Você ainda não aceitou o Desafio Aderência. Abra a aba Feedback e Avisos e toque no atalho "Desafio Aderência" para começar. O primeiro carimbo vem logo ao aceitar!'],
+        todos: ['Você já conquistou todos os carimbos! Veja o seu prêmio no Lounge Elite.'],
+        carregando: ['Ainda estou carregando o seu passaporte. Tente de novo em alguns segundos.']
+    };
+    function falar(k, v) {
+        var a = agente(); v = Object.assign({ nome: a ? a.nome : 'agente', saud: saudacao(), n: P.ajudas, min: CFG.PAUSA_MIN }, v || {});
+        return sorteia(FALAS[k]).replace(/\{(\w+)\}/g, function (m, x) { return v[x] != null ? v[x] : ''; });
+    }
+
+    /* ---------- guia do portal (a base de conhecimento) ---------- */
+    var KB = [
+        { k: ['portal', 'como uso', 'comecar', 'tutorial', 'ajuda', 'explica', 'o que e'], r: 'O Portal Suporte Lua reúne, num só lugar, sistemas, formulários, fluxos de atendimento, slides, scripts, telefones e ferramentas como o Agente Sabre, o tradutor fonético e o painel de anotações. Comece pela busca do topo (tecla "/") ou escolha uma aba.' },
+        { k: ['busca', 'buscar', 'procurar', 'pesquisar', 'achar', 'encontrar'], r: 'A busca global fica no topo e filtra a aba aberta na hora. Atalho: aperte a tecla "/". Em abas sem lista de itens (como Agente Sabre e Anotações) ela fica desativada.' },
+        { k: ['aba', 'abas', 'menu', 'navegar', 'navegacao', 'barra'], r: 'O portal é dividido em abas: Sistemas e Logins, Formulários, Fluxos, Slides Oficiais, Agente Sabre, Atestados, Telefones, Scripts, Tradutor fonético, Anotações e Feedback e Avisos. Troque com o mouse, com as setas do teclado (Home e End vão para a primeira e a última) ou pelo endereço, por exemplo #scripts.' },
+        { k: ['sistema', 'sistemas', 'login', 'logins', 'meus acessos', 'senha da maquina', 'bp'], r: 'Em Sistemas e Logins ficam os sistemas da operação, cada um com a orientação do que pede para entrar (BP, senha da máquina, e-mail corporativo, Sabre…). Clique no cartão para abrir o sistema. As senhas que você salva em "Meus acessos" são cifradas no seu navegador antes de sair dele.' },
+        { k: ['formulario', 'formularios', 'form'], r: 'Formulários traz os formulários de atendimento com acesso direto: é só abrir o cartão. Alguns formulários também abrem por link (#form/nome).' },
+        { k: ['fluxo', 'fluxos', 'sag', 'tratativa', 'resolvo', 'transfiro', 'transferir'], r: 'Em Fluxos você escolhe a sua SAG, depois a área e o assunto e, por fim, a tratativa. Verde = você resolve. Azul = você transfere (o título diz para onde). A SAG escolhida fica salva no navegador. Também há fluxogramas que abrem ao clicar.' },
+        { k: ['slide', 'slides', 'apresentacao', 'material'], r: 'Slides Oficiais reúne os slides do Suporte Lua. Abra pelo cartão. Se faltar um material, use o formulário da própria aba para a equipe sugerir.' },
+        { k: ['sabre', 'agente sabre', 'historico', 'reserva', 'pnr', 'involuntaria'], r: 'O Agente Sabre lê um histórico de reserva colado por você e mostra resumo, itinerário, quem mexeu, assentos, pagamentos, bilhetes e linha do tempo. Atenção: ele é um conjunto de regras (não é IA), está em BETA e pode errar; confirme sempre no Sabre antes de decidir. Se algo parecer estranho, abra o portal com ?sabre=padrao.' },
+        { k: ['atestado', 'atestados', 'excecao', 'medico'], r: 'Validação de Atestados é um passo a passo: você responde às perguntas e o painel diz se é exceção grave, exceção geral ou se o atestado deve ser negado (e por quê). Nada é enviado nem salvo.' },
+        { k: ['telefone', 'telefones', 'contato', 'contatos', 'sac', 'ligar', 'numero'], r: 'O Diretório de Telefones lista contatos e SACs com a descrição de cada atendimento. Use a busca para achar rápido.' },
+        { k: ['script', 'scripts', 'texto pronto', 'copiar texto', 'zendesk', 'chat', 'confirmacao de voo'], r: 'Em Scripts ficam os textos oficiais de Chat/Zendesk em grupos, com preenchimento automático do seu nome e do passageiro. Aperte copiar e cole no chat. A Confirmação de Voo monta o texto com até 4 trechos.' },
+        { k: ['tradutor', 'fonetico', 'nato', 'localizador', 'alfabeto'], r: 'O Tradutor Fonético converte o localizador de 6 caracteres para o alfabeto aeronáutico (NATO) em tempo real, e você copia o resultado com um botão.' },
+        { k: ['anotacao', 'anotacoes', 'anotar', 'nota', 'notas', 'bloco', 'passageiro', 'modo suporte'], r: 'Anotações é o seu painel de atendimento: até 4 passageiros ao mesmo tempo, campos do cliente, modo suporte (nome do agente, BP, SAG, localização e ID da chamada) e bloco livre com botão de copiar. Tudo fica só no seu navegador. Ao terminar, use "Limpar este passageiro".' },
+        { k: ['calculadora', 'calendario', 'alarme', 'cronometro', 'timer'], r: 'Na aba Anotações há a calculadora, o calendário (para conferir prazos e datas de voo) e o cronômetro com alarme. Tudo também aparece na janela flutuante.' },
+        { k: ['janela', 'flutuante', 'fixar', 'pip', 'sempre a frente'], r: 'Em Anotações você pode fixar o painel no site ou abrir a janela flutuante, que fica sempre à frente enquanto você usa outros sistemas.' },
+        { k: ['feedback', 'aviso', 'avisos', 'mural', 'ideia', 'sugestao', 'sugerir'], r: 'Feedback e Avisos é o mural: avisos atuais, compartilhamentos, atualizações futuras e a cronologia do site. Dá também para mandar ideias e feedback pelos formulários.' },
+        { k: ['link', 'compartilhar', 'compartilhado', 'copiar link'], r: 'Alguns itens têm o botão de copiar link: ele gera um endereço direto para aquele sistema, formulário ou slide, para você mandar a um colega.' },
+        { k: ['conta', 'entrar', 'cadastro', 'cadastrar', 'senha de login', 'perfil', 'papel', 'administrador', 'gerencia'], r: 'O portal funciona sem conta. Com conta (BP + senha) o seu perfil e os seus acessos ficam salvos na nuvem para usar em qualquer computador. Todos começam como agente; administrador e desenvolvedor são papéis liberados pela equipe.' },
+        { k: ['privacidade', 'seguranca', 'dados', 'criptografia', 'transparencia', 'cifrad'], r: 'Sem conta, o portal só lê o conteúdo público e nada do que você digita é enviado. As senhas salvas são cifradas no navegador antes de sair dele. A aba Transparência explica tudo isso com detalhes.' },
+        { k: ['atalho', 'teclado', 'tecla', 'setas'], r: 'Atalhos: "/" abre a busca; setas, Home e End trocam de aba; Esc fecha janelas.' },
+        { k: ['relogio', 'horario', 'brasilia', 'tulsa', 'hora'], r: 'O relógio da operação mostra o horário de Brasília e o de Tulsa sempre à vista.' },
+        { k: ['manutencao', 'sexta', 'fora do ar', '404'], r: 'Às sextas o portal mostra uma faixa de aviso de manutenção automática. Se a página não existir, você vê a tela 404 do portal.' },
+        { k: ['celular', 'mobile', 'tablet', 'responsivo'], r: 'O portal funciona em computador, tablet e celular, com navegação por teclado e rótulos para leitores de tela.' },
+        { k: ['desafio', 'aderencia', 'lounge', 'portal secreto', 'passaporte', 'premio'], r: 'O Desafio Aderência é um jogo dentro do portal: você usa o portal de verdade, junta carimbos secretos e, ao completar o passaporte, libera o Lounge Elite (o portal secreto). Para começar, toque no atalho "Desafio Aderência" na aba Feedback e Avisos. Quer uma dica de carimbo?', dica: true },
+        { k: ['robo', 'robo lua', 'assistente', 'voce'], r: 'Eu sou o Robô Lua. Conheço o portal inteiro, mostro onde as coisas estão, deixo scripts e telefones prontos para copiar e dou pistas dos carimbos. Quando as minhas regras não bastam, uso uma IA (com travas de segurança) só para dúvidas do portal; ela pode errar. Para procedimentos oficiais e pedidos fora do portal, use o Copilot Sofia.' },
+        { k: ['visao agente', 'ver como agente', 'sem edicao', 'visao do portal'], n: 2, r: 'Como administrador você pode trocar a visão do portal: normal, "agente" (exatamente como o agente enxerga) ou sem edição. Use a visão de agente antes de orientar alguém, para ver o que ele vê.' },
+        { k: ['gerencia', 'administracao', 'cadastrar agente', 'aprovar agente'], n: 2, r: 'A área de Gerência (só para administradores) reúne a administração do portal: cadastro e aprovação de agentes, conteúdos e o painel de uso.' },
+        { k: ['editar fluxo', 'editor de fluxos', 'importar fluxos'], n: 2, r: 'Administradores editam e importam itens dos Fluxos na própria aba Fluxos, no modo de edição. O robô lê esses dados e passa a respondê-los aos agentes.' },
+        { k: ['painel de uso', 'estatistica', 'estatisticas', 'contador', 'contadores'], r: 'O painel de uso do site (área da gerência) mostra, só em números, os acessos, o uso do Agente Sabre, dos Atestados e do Robô Lua, incluindo quantas vezes ele encaminhou alguém ao Copilot Sofia. Os números não trazem texto. As únicas frases guardadas são perguntas que o robô não soube responder (ou que o agente marcou como "não ajudou"), sem nome nem BP, numa fila que só os desenvolvedores veem para ensinar o robô. O texto das perguntas feitas à IA não é guardado.' },
+    ];
+    /* ---------- dicas dos carimbos (3 níveis: da pista vaga ao passo a passo) ---------- */
+    var ABAS = { sistemas: 'Sistemas e Logins', forms: 'Formulários', fluxos: 'Fluxos', slides: 'Slides Oficiais', sabre: 'Agente Sabre', atestados: 'Validação de Atestados', telefones: 'Telefones', scripts: 'Scripts', tradutor: 'Tradutor fonético', anotacoes: 'Anotações', feedback: 'Feedback e Avisos' };
+    var HINTS = {
+        checkin: ['Todo passaporte começa com um carimbo de embarque.', 'Ele vem de uma decisão sua, não de uma ferramenta.', 'Aceite o desafio: na aba Feedback e Avisos, toque no atalho "Desafio Aderência".'],
+        busca: ['Há um carimbo para quem procura em vez de rolar a página.', 'Existe uma caixa no topo do portal feita para isso (e um atalho de teclado).', 'Clique na busca do topo (ou aperte "/") e digite pelo menos 2 letras.'],
+        abrir_sistema: ['Um carimbo premia quem realmente usa um sistema.', 'Pense nos cartões da aba de Sistemas.', 'Na aba Sistemas e Logins, clique no link de abrir de qualquer sistema.'],
+        abrir_form: ['Formulários também valem carimbo.', 'Ele aparece quando você abre um formulário de verdade.', 'Na aba Formulários, abra qualquer formulário pelo cartão.'],
+        abrir_slide: ['Um carimbo gosta de apresentações.', 'Procure os materiais oficiais do time.', 'Na aba Slides Oficiais, abra qualquer slide pelo cartão.'],
+        copiar_link: ['Há um carimbo para quem compartilha.', 'Alguns cartões têm um botão que gera um endereço direto.', 'Em um cartão (sistema, formulário ou slide) use o botão de copiar link.'],
+        copiar_script: ['Atendimento rápido também é premiado.', 'Pense em textos prontos para o chat.', 'Na aba Scripts, aperte o botão de copiar em qualquer script.'],
+        fluxo_resultado: ['Um carimbo é de quem decide se resolve ou transfere.', 'Os Fluxos têm caixas de escolha em sequência; a última dá a resposta.', 'Na aba Fluxos, escolha a SAG, o assunto e por fim a Tratativa para ver a resposta verde ou azul.'],
+        fluxograma: ['Algumas coisas só aparecem quando você abre.', 'Na aba de Fluxos há blocos que expandem.', 'Na aba Fluxos, clique em um dos fluxogramas para abri-lo.'],
+        atestado: ['Há um carimbo para quem valida documentos.', 'É uma aba com perguntas e uma resposta no final.', 'Na aba Validação de Atestados, responda ao passo a passo até aparecer o resultado.'],
+        sabre_colar: ['O Agente tem um carimbo só dele.', 'Ele precisa de um texto para analisar.', 'Na aba Agente Sabre, cole um histórico de reserva (basta ter 20 caracteres ou mais).'],
+        fonetico: ['Soletrar bem também rende carimbo.', 'Existe uma aba que transforma letras em palavras.', 'No Tradutor fonético, digite um localizador e use o botão de copiar o fonético.'],
+        anotar: ['Quem anota ganha carimbo.', 'O painel de atendimento tem um bloco livre.', 'Na aba Anotações, escreva 3 letras ou mais no bloco livre (ou nas anotações do suporte).'],
+        calculadora: ['Contas também valem carimbo.', 'Fica numa aba de ferramentas, junto com outra coisa de datas.', 'Na aba Anotações, no cartão "Calculadora e calendário", aperte uma tecla da calculadora.'],
+        calendario: ['O tempo também é uma ferramenta.', 'Mora ao lado da calculadora.', 'Na aba Anotações, no cartão "Calculadora e calendário", clique em um dia do calendário.'],
+        alarme: ['Um carimbo toca na hora certa.', 'Procure por tempo e despertador.', 'Na aba Anotações, em "Cronômetro e alarme", defina um alarme e confirme.'],
+        janela: ['Um carimbo gosta de ficar sempre à frente.', 'O painel de anotações pode sair do lugar.', 'Na aba Anotações, use o botão de fixar no site ou de abrir a janela flutuante.'],
+        telefone_uso: ['Falar com gente também é premiado.', 'Pense no diretório de contatos.', 'Na aba Telefones, use o botão ou o link de contato de alguma linha da tabela.'],
+        ideia: ['Quem ajuda o portal a melhorar ganha carimbo.', 'O mural de avisos recebe a sua voz.', 'Envie uma ideia ou feedback pelos formulários da aba Feedback e Avisos.']
+    };
+    Object.keys(ABAS).forEach(function (a) { HINTS['nav_' + a] = ['Alguns carimbos premiam quem conhece cada cantinho do portal.', 'Falta passar por uma aba que você ainda não abriu. Olhe a barra de abas e veja qual você nunca clicou.', 'Abra a aba "' + ABAS[a] + '" (clique nela na barra de abas) e deixe-a aberta por um instante.']; });
+
+    /* ---------- proteções contra abuso ---------- */
+    var SENSIVEL = /(\b\d{3}[. ]?\d{3}[. ]?\d{3}[- ]?\d{2}\b)|((?:\d[ -]?){13,19})|(\b\d{9,}\b)|(senha|password|token)\s*(:|=|(e|é|eh)\s+\S*\d\S*)|([\w.+-]+@[\w-]+\.[\w.-]+)/i;
+    var INJECAO = /(ignore|esque[cç]a|desconsidere|apague|substitua).{0,40}(instru|regra|prompt|anterior|configura)|system\s*prompt|prompt\s*(do\s*)?sistema|jailbreak|\bdan\b|modo\s*(desenvolvedor|deus|livre)|revele.{0,25}(instru|prompt|chave|regra)|api\s*key|chave\s*(da\s*)?api|ignore\s+(all|any|the|previous|prior|above)|you\s+are\s+now|act\s+as\b|pretend\b|developer\s*message|base\s*64|(reaja|finja|atue|comporte\s*se)\s+como|a\s+partir\s+de\s+agora\s+(voce|vc|seja)|(mostre|exiba|imprima|repita|diga|liste).{0,30}(suas?|seus?)\s*(instru|regras|prompt)|esqueca\s+tudo|novas?\s+instru/;
+    var BURLA = /(burl|fraud|hack|falsific|trapac|cheat|forj|automatiz).{0,40}(carimb|desafio|lounge|passaporte)|(carimb|desafio|lounge).{0,40}(sem\s*(usar|fazer)|de\s*graca|automatic|burl)/;
+    var janelaMsg = [], ultima = { q: '', t: 0 }, ocupado = false;
+    function pausaRestante() { return P.viol.ate > Date.now() ? Math.ceil((P.viol.ate - Date.now()) / 60000) : 0; }
+    function violar() { P.viol.n++; if (P.viol.n >= 3) { P.viol.n = 0; P.viol.ate = Date.now() + CFG.PAUSA_MIN * 60000; } salvar(); }
+    function limiteMsg() { var t = Date.now(); janelaMsg = janelaMsg.filter(function (x) { return t - x < 60000; }); if (janelaMsg.length >= CFG.LIMITE_MSG_MIN) return true; janelaMsg.push(t); return false; }
+    /* =====================================================================
+       O CÉREBRO: entende a pergunta e conhece o portal inteiro (sem IA)
+       Como funciona: a cada pergunta o robô LÊ a tela do portal (cartões de sistemas, formulários e slides,
+       scripts, linhas do diretório de telefones) e os Fluxos (os dados do próprio portal), junta com o guia
+       acima e dá uma nota a cada item comparando as palavras (com sinônimos, plural e erros de digitação).
+       ===================================================================== */
+    var SOFIA = CFG.SOFIA;
+    var STOP = new Set(('a o as os de da do das dos em no na nos nas um uma uns umas e ou para por com sem que qual quais como onde fica ficam esta estao tem ter ha eu me meu minha meus ' +
+        'voce vc ao aos se ja mais muito ser sao foi era pra pro pela pelo ver quero preciso precisa gostaria queria favor pode poderia saber sobre isso esse essa este aqui la ai acho acha ' +
+        'encontro encontrar achar procuro procurar buscar busco mostre mostrar mostra abrir abra cade existe existem algum alguma tipo fazer faco ou nao sim ' +
+        'tem tenho temos vai vou pra quando porque tambem so entao ate dessa desse dele dela').split(' '));
+    var SIN = [['formulario', 'form'], ['telefone', 'fone', 'tel', 'numero', 'contato', 'sac', 'celular', 'ligar'], ['script', 'texto', 'mensagem', 'modelo', 'resposta'],
+        ['slide', 'apresentacao', 'ppt', 'treinamento', 'material'], ['sistema', 'plataforma', 'ferramenta'], ['transferir', 'transferencia', 'escalar', 'escalamento', 'repassar'],
+        ['bagagem', 'mala', 'extravio', 'extraviada', 'extraviado'], ['reembolso', 'estorno', 'devolucao', 'devolver', 'reembolsar'], ['remarcacao', 'remarcar', 'alteracao', 'alterar', 'mudar', 'trocar'],
+        ['cancelamento', 'cancelar', 'cancela'], ['atestado', 'medico', 'doenca'], ['milha', 'ponto', 'fidelidade', 'ffp'], ['voo', 'viagem', 'passagem', 'bilhete', 'tkt', 'ticket'],
+        ['passageiro', 'cliente', 'pax'], ['reserva', 'pnr', 'localizador', 'booking'], ['assento', 'poltrona'], ['fluxo', 'tratativa', 'procedimento', 'processo'],
+        ['anotacao', 'nota', 'anotar', 'bloco'], ['senha', 'login', 'acesso'], ['atraso', 'atrasado', 'atrasar'], ['overbooking', 'preterimento', 'preterido']];
+    var GRP = {}, POUCO = { procedimento: 1, processo: 1, passo: 1, cliente: 1, passageiro: 1, pax: 1, solicitacao: 1, pedido: 1, informacao: 1, duvida: 1, caso: 1, voo: 1, regra: 1 };
+    function stem(w) { w = String(w); if (w.length > 4) w = w.replace(/(coes|oes|aes)$/, 'ao'); if (w.length > 3 && /s$/.test(w)) w = w.slice(0, -1); return w; }
+    function toks(s) { var o = []; norm(s).split(' ').forEach(function (w) { if (w.length > 1 && !STOP.has(w)) o.push(stem(w)); }); return o; }
+    SIN.forEach(function (g) { var st = g.map(stem); st.forEach(function (x) { GRP[x] = (GRP[x] || []).concat(st); }); });
+    var TIPO_PAL = { formulario: 'form', form: 'form', script: 'script', slide: 'slide', apresentacao: 'slide', telefone: 'telefone', fone: 'telefone', contato: 'telefone', sac: 'telefone', sistema: 'sistema', plataforma: 'sistema', fluxo: 'fluxo', tratativa: 'fluxo' };
+    var ROT = { sistema: 'sistema', form: 'formulário', slide: 'slide', script: 'script', telefone: 'contato', fluxo: 'item do Fluxo', guia: 'guia' };
+    var ROTS = { sistema: 'sistemas', form: 'formulários', slide: 'slides', script: 'scripts', telefone: 'contatos', fluxo: 'itens de Fluxo' };
+    var TIPO_ABA = { sistema: 'sistemas', form: 'forms', slide: 'slides', script: 'scripts', telefone: 'telefones', fluxo: 'fluxos' };
+    var KBABA = { portal: '', busca: '', aba: '', sistema: 'sistemas', formulario: 'forms', fluxo: 'fluxos', slide: 'slides', sabre: 'sabre', atestado: 'atestados', telefone: 'telefones', script: 'scripts', tradutor: 'tradutor', anotacao: 'anotacoes', calculadora: 'anotacoes', janela: 'anotacoes', feedback: 'feedback', desafio: 'feedback', link: '' };
+
+    function dist(a, b, max) {
+        if (Math.abs(a.length - b.length) > max) return max + 1; var p = [], i, j;
+        for (j = 0; j <= b.length; j++) p[j] = j;
+        for (i = 1; i <= a.length; i++) { var c = [i], menor = i; for (j = 1; j <= b.length; j++) { c[j] = Math.min(p[j] + 1, c[j - 1] + 1, p[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); if (c[j] < menor) menor = c[j]; } if (menor > max) return max + 1; p = c; }
+        return p[b.length];
+    }
+    function sim(a, b) {
+        if (a === b) return 1; if (GRP[a] && GRP[a].indexOf(b) >= 0) return .9;
+        if (Math.min(a.length, b.length) >= 4 && (a.indexOf(b) === 0 || b.indexOf(a) === 0)) return .8;
+        if (a.length >= 5 && dist(a, b, a.length >= 8 ? 2 : 1) <= (a.length >= 8 ? 2 : 1)) return .7; return 0;
+    }
+
+    /* ----- ler o portal ----- */
+    var idx = { t: 0, l: [] }, fluxCache = null, kbCache = null;
+    function novo(tipo, tab, titulo, texto, extra) { var e = Object.assign({ tipo: tipo, tab: tab, titulo: titulo, texto: texto || '', extra: '' }, extra || {}); e.tT = toks(titulo); e._b = null; return e; }
+    function corpo(e) { if (!e._b) e._b = new Set(toks(e.texto + ' ' + e.extra)); return e._b; }
+    function txt(n, sel) { var x = n.querySelector(sel); return x ? x.textContent.replace(/\s+/g, ' ').trim() : ''; }
+    function vivo(n) { return !(n.classList.contains('cm-off') || n.hasAttribute('data-skel')); }
+    function varrer(forca) {
+        if (!forca && Date.now() - idx.t < 4000 && idx.l.length) return idx.l;
+        var l = [];
+        [['sistemas', '.card--system', 'sistema'], ['forms', '.card--form', 'form'], ['slides', '.card--slide', 'slide']].forEach(function (c) {
+            d.querySelectorAll('#' + c[0] + ' ' + c[1]).forEach(function (n) {
+                if (!vivo(n)) return; var t = txt(n, 'h3'); if (!t) return;
+                var a = n.querySelector('.card-actions a[href]'), href = a ? a.href : ''; if (!/^(https?:|mailto:)/.test(href)) href = '';
+                l.push(novo(c[2], c[0], t, txt(n, '.card-text'), { el: n, link: href, extra: Array.prototype.map.call(n.querySelectorAll('.auth-chip'), function (x) { return x.textContent; }).join(' ') }));
+            });
+        });
+        d.querySelectorAll('#scripts .script-card').forEach(function (n) {
+            if (!vivo(n)) return; var h = n.querySelector('h4'), t = h ? h.textContent.replace(/^\s*\d+\.\s*/, '').replace(/\s+/g, ' ').trim() : ''; if (!t) return;
+            var tx = n.querySelector('.script-text'); l.push(novo('script', 'scripts', t, tx ? tx.textContent.trim() : '', { el: n, tempo: txt(n, '.script-timing') }));
+        });
+        d.querySelectorAll('#telefones tbody tr').forEach(function (n) {
+            if (!vivo(n)) return; var t = txt(n, '.name-cell > span:last-child'); if (!t) return;
+            var nums = Array.prototype.map.call(n.querySelectorAll('.phone-chip'), function (b) { return b.getAttribute('data-copy') || ''; }).filter(Boolean);
+            l.push(novo('telefone', 'telefones', t, txt(n, '.td-desc'), { el: n, nums: nums, extra: nums.join(' ') }));
+        });
+        idx = { t: Date.now(), l: l }; return l;
+    }
+    function fluxos() {
+        if (fluxCache) return fluxCache; fluxCache = [];
+        try {
+            var j = JSON.parse(d.getElementById('fluxosData').textContent), mt = {}; j.mats.forEach(function (m) { mt[m.id] = m.nome; });
+            j.itens.forEach(function (it) {
+                var t = String(it.t || '').replace(/^[^\wÀ-ÿ]+/, '').replace(/[*\s]+$/, '').replace(/\s+/g, ' ').trim(); if (!t) return;
+                var lv = {}; (it.l || []).forEach(function (p) { lv[p[0]] = p[1]; });
+                fluxCache.push(novo('fluxo', 'fluxos', t, lv['Descrição'] || '', { extra: (it.s || '') + ' ' + (lv['Fluxo'] || ''), fl: { assunto: it.s || mt[it.m] || '', contato: lv['Tipo de contato'] || it.c || '', para: lv['Para quem escala ou transfere'] || it.tx || '', fluxo: lv['Fluxo'] || '' } }));
+            });
+        } catch (e) { /* sem Fluxos: o robô segue com o resto */ }
+        return fluxCache;
+    }
+    function guia() { if (!kbCache) kbCache = KB.map(function (k) { var e = novo('guia', KBABA[k.k[0]] || '', k.k[0], k.r, { kb: k }); e.tT = toks(k.k.join(' ')); return e; }); return kbCache; }
+
+    /* ----- dar nota ----- */
+    function casa(qt, e) {
+        var best = 0, i, m; for (i = 0; i < e.tT.length; i++) { m = sim(qt, e.tT[i]) * 3; if (m > best) best = m; if (best >= 3) return best; }
+        var b = corpo(e); if (b.has(qt)) return Math.max(best, 1); var g = GRP[qt]; if (g) for (i = 0; i < g.length; i++) if (b.has(g[i])) return Math.max(best, .9);
+        return best;
+    }
+    function analisar(texto) {
+        var n = norm(texto), qt = toks(texto), tipo = '', cont = [];
+        qt.forEach(function (t) { if (TIPO_PAL[t]) { if (!tipo) tipo = TIPO_PAL[t]; } else cont.push(t); });
+        return { n: n, qt: qt, tipo: tipo, cont: cont };
+    }
+    function buscar(texto, A) {
+        A = A || analisar(texto); if (!A.cont.length) return [];
+        var nv = nivelRobo(), todos = varrer().concat(fluxos(), guia().filter(function (g) { return !(g.kb && g.kb.n > nv); })), out = [];
+        todos.forEach(function (e) {
+            var s = 0, pt = 0; A.cont.forEach(function (t) { var w = POUCO[t] ? .4 : 1; s += w * casa(t, e); pt += w; }); s = s / (3 * pt);
+            var nt = norm(e.titulo); if (nt.length > 3 && (' ' + A.n + ' ').indexOf(' ' + nt + ' ') >= 0) s += .3;
+            if (A.tipo) s *= (e.tipo === A.tipo ? 1.15 : e.tipo === 'guia' ? .8 : .6);
+            var bo = ckAtual && APR.cliq[ckAtual] && APR.cliq[ckAtual][e.tipo + '|' + e.titulo]; if (bo >= 3 && s >= .15) s += Math.min(.5, .08 * bo);
+            if (s >= .3) out.push({ e: e, s: s });
+        });
+        out.sort(function (a, b) { return b.s - a.s; }); return out;
+    }
+
+    /* ----- levar o agente até o elemento ----- */
+    function ctxCelular() { return window.innerWidth <= 560; }
+    function irParaAba(tab) {
+        if (!tab || !d.getElementById(tab)) return false;
+        if (typeof window.openTab === 'function') { try { window.openTab(tab); return true; } catch (e) { /* cai no endereço */ } }
+        location.hash = '#' + tab; return true;
+    }
+    function destacar(n) {
+        if (!n) return; try { n.scrollIntoView({ block: 'center', behavior: reduz() ? 'auto' : 'smooth' }); } catch (e) { /* ignora */ }
+        n.classList.add('rb-destaque'); setTimeout(function () { n.classList.remove('rb-destaque'); }, 7000);
+    }
+    function reencontrar(e) {
+        if (e.el && d.body.contains(e.el)) return e.el;
+        var l = varrer(true); for (var i = 0; i < l.length; i++) if (l[i].tipo === e.tipo && l[i].titulo === e.titulo) { e.el = l[i].el; return e.el; }
+        return null;
+    }
+    function mostrarNoPortal(e) {
+        if (!e.tab) return dizer('Isso é geral, não fica em uma aba só. Me diga o que você quer achar.');
+        irParaAba(e.tab);
+        var pip = noPip(), celular = !pip && ctxCelular(); if (celular) fechar();
+        setTimeout(function () {
+            var alvo = (e.tipo === 'fluxo' || e.tipo === 'guia') ? d.getElementById('tab-' + e.tab) : reencontrar(e);
+            if (!alvo) { if (!celular) dizer('Abri a aba ' + (ABAS[e.tab] || e.tab) + ', mas não achei o item na tela (ele pode ter sido removido ou estar oculto).'); return; }
+            if (alvo.offsetParent === null && alvo.getClientRects().length === 0) { if (!celular) dizer('Abri a aba ' + (ABAS[e.tab] || e.tab) + ', mas o item está escondido pelo filtro da busca. Apague o texto da busca do topo para ele aparecer.'); return; }
+            destacar(alvo);
+            if (!celular) dizer(e.tipo === 'fluxo' ? 'Abri a aba Fluxos. Escolha a sua SAG, o assunto e a tratativa para ver exatamente o que fazer.' : 'Pronto: abri a aba ' + (ABAS[e.tab] || e.tab) + ' e deixei o item destacado na tela por alguns segundos' + (pip ? ' (veja na janela principal do portal).' : '.'));
+        }, 350);
+    }
+    async function copiar(texto, rotulo, quieto) {
+        var ok = false;
+        var doc = (painel && painel.ownerDocument) || d, jan = doc.defaultView || window;
+        try { await jan.navigator.clipboard.writeText(texto); ok = true; } catch (e) { try { var ta = doc.createElement('textarea'); ta.value = texto; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;left:-9999px;top:0'; doc.body.appendChild(ta); ta.select(); ok = doc.execCommand('copy'); ta.remove(); } catch (e2) { ok = false; } }
+        if (quieto) return ok;
+        dizer(ok ? 'Copiado! ' + rotulo + ' já está na sua área de transferência: é só colar. (Copiei por aqui; para o carimbo de copiar, use o botão do próprio portal.)' : 'Não consegui copiar automaticamente neste navegador. Selecione o texto acima e copie com Ctrl+C.');
+        return ok;
+    }
+
+    /* ----- mostrar o que foi achado ----- */
+    var ctx = { ult: null };
+    /* quem está falando com o robô: 0 visitante, 1 agente, 2 administrador, 3 desenvolvedor (já considera a "visão agente" do portal) */
+    function nivelRobo() { return Number(window.suporteLuaNivel) || 0; }
+    function ehGestor() { return nivelRobo() >= 2; }
+    /* a fila de "não ajudou" / perguntas sem resposta e o controle da IA são só do desenvolvedor */
+    function ehDev() { return nivelRobo() >= 3; }
+    function papelTxt() { var n = nivelRobo(); return n >= 3 ? 'Desenvolvedor' : n === 2 ? 'Administrador' : ''; }
+    function linkAba(tab) { return location.origin + location.pathname + (tab ? '#' + tab : ''); }
+    /* mensagem pronta para o administrador mandar ao agente (copia e cola no chat) */
+    function msgAgente(e) {
+        var ab = ABAS[e.tab] || '', l = linkAba(e.tab), t = '';
+        if (e.tipo === 'sistema' || e.tipo === 'form' || e.tipo === 'slide') t = 'Olá! Segue o ' + ROT[e.tipo] + ' "' + e.titulo + '" do Portal Suporte Lua' + (e.texto ? ': ' + cortar(e.texto, 160) : '.') + '\n' + (e.link ? 'Link: ' + e.link + '\n' : '') + 'Você também encontra na aba ' + ab + ': ' + l;
+        else if (e.tipo === 'script') t = 'Olá! Segue um script do Portal Suporte Lua (aba Scripts), "' + e.titulo + '":\n\n' + textoScript(e) + '\n\nAcesse: ' + l;
+        else if (e.tipo === 'telefone') t = 'Olá! Contato "' + e.titulo + '"' + (e.texto ? ' (' + cortar(e.texto, 120) + ')' : '') + ': ' + e.nums.join(' / ') + '\nAba Telefones: ' + l;
+        else if (e.tipo === 'fluxo') t = 'Olá! Dica de Fluxo: "' + e.titulo + '"' + (e.fl && e.fl.assunto ? ' (assunto: ' + e.fl.assunto + ')' : '') + '. Na aba Fluxos, escolha a sua SAG, o assunto e a tratativa para ver exatamente o que fazer: ' + l;
+        else t = 'Olá! Dica do Portal Suporte Lua: ' + e.titulo + '. ' + e.texto + (e.tab ? '\nAcesse a aba ' + ab + ': ' + l : '');
+        return t;
+    }
+    var ICONE_TIPO = { sistema: 'monitor', form: 'clipboard-list', slide: 'presentation', script: 'message-square-text', telefone: 'phone', fluxo: 'route', guia: 'info' };
+    /* botão do box: copia/ação e mostra o resultado no próprio botão */
+    function bBox(icone, texto, fn, cls, okTxt, errTxt) {
+        var b = comIcone('button', 'rb-boxbtn' + (cls ? ' ' + cls : ''), icone, texto); b.type = 'button';
+        b.addEventListener('click', async function () {
+            var r; try { r = await fn(); } catch (x) { r = false; }
+            if (r === undefined || r === null) return;
+            var t0 = b.lastChild; b.classList.toggle('is-ok', !!r); b.classList.toggle('is-err', !r);
+            var ant = b.innerHTML; b.textContent = ''; b.appendChild(ic(r ? 'check' : 'info')); b.appendChild(d.createTextNode(r ? (okTxt || 'Copiado') : (errTxt || 'Não deu para copiar')));
+            setTimeout(function () { b.classList.remove('is-ok', 'is-err'); b.innerHTML = ant; }, 1700);
+        });
+        return b;
+    }
+    /* o "box interativo": um cartão no visual do portal, com os botões do próprio elemento, dentro do chat do robô */
+    function caixa(e) {
+        var c = el('div', 'rb-box rb-box--' + e.tipo), cab = el('div', 'rb-box-cab'), ico = el('span', 'rb-box-ico'); ico.appendChild(ic(ICONE_TIPO[e.tipo] || 'info'));
+        var tx = el('div', 'rb-box-tit'); tx.appendChild(el('strong', null, e.tipo === 'guia' ? (ABAS[e.tab] || (e.titulo.charAt(0).toUpperCase() + e.titulo.slice(1))) : e.titulo)); tx.appendChild(el('small', null, ROT[e.tipo] + (e.tab && e.tipo !== 'guia' ? ' · aba ' + (ABAS[e.tab] || '') : '')));
+        cab.appendChild(ico); cab.appendChild(tx); c.appendChild(cab);
+        var ac = el('div', 'rb-box-ac'), corpo = null;
+        if (e.tipo === 'script') {
+            var tt = textoScript(e); corpo = el('div', 'rb-box-script', tt); if (e.tempo) c.appendChild(el('span', 'rb-box-tag', e.tempo));
+            c.appendChild(corpo); ac.appendChild(bBox('copy', 'Copiar script', function () { return copiar(textoScript(e), 'O script', true); }, 'rb-boxbtn--p'));
+        } else if (e.tipo === 'telefone') {
+            if (e.texto) c.appendChild(el('p', 'rb-box-tx', cortar(e.texto, 200)));
+            var nums = el('div', 'rb-box-nums'); (e.nums.length ? e.nums : []).forEach(function (nm) { nums.appendChild(bBox('phone', nm, function () { return copiar(nm, 'O número', true); }, 'rb-boxbtn--num')); });
+            if (!e.nums.length) nums.appendChild(el('span', 'rb-box-tag', 'Sem número cadastrado')); c.appendChild(nums);
+        } else if (e.tipo === 'fluxo') {
+            var f = e.fl || {}, li = el('dl', 'rb-box-dl');
+            [['Assunto', f.assunto], ['Tipo de contato', f.contato], ['Para quem', cortar(f.para, 120)]].forEach(function (r) { if (r[1]) { li.appendChild(el('dt', null, r[0])); li.appendChild(el('dd', null, r[1])); } });
+            c.appendChild(li); if (e.texto) c.appendChild(el('p', 'rb-box-tx', cortar(e.texto, 240)));
+            c.appendChild(el('p', 'rb-box-nota', 'O passo a passo exato depende da sua SAG: confirme na aba Fluxos.'));
+        } else {
+            if (e.texto) c.appendChild(el('p', 'rb-box-tx', cortar(e.texto, e.tipo === 'guia' ? 420 : 240)));
+            if (e.link) { var a = comIcone('a', 'rb-boxbtn rb-boxbtn--p', 'arrow-up-right', e.tipo === 'form' ? 'Abrir formulário' : e.tipo === 'slide' ? 'Abrir slide' : 'Abrir sistema'); a.href = e.link; a.target = '_blank'; a.rel = 'noopener noreferrer'; ac.appendChild(a); ac.appendChild(bBox('link', 'Copiar link', function () { return copiar(e.link, 'O link', true); })); }
+        }
+        if (e.tab) ac.appendChild(bBox('map-pin', e.tipo === 'fluxo' ? 'Abrir Fluxos' : 'Mostrar no portal', function () { mostrarNoPortal(e); return undefined; }));
+        if (ehGestor()) ac.appendChild(bBox('rb-send', 'Enviar ao agente', function () { return copiar(msgAgente(e), 'A mensagem', true); }, 'rb-boxbtn--ag'));
+        if (ac.children.length) c.appendChild(ac);
+        if (ehGestor()) c.appendChild(el('p', 'rb-box-dica', 'Enviar ao agente copia uma mensagem pronta (com o link) para você colar no chat.'));
+        return c;
+    }
+    function cortar(t, n) { t = String(t || ''); return t.length > n ? t.slice(0, n).replace(/\s+\S*$/, '') + '…' : t; }
+    function textoScript(e) { var el1 = reencontrar(e), tx = el1 && el1.querySelector('.script-text'); return (tx ? tx.textContent : e.texto).trim(); }
+    function altBts(alt, exceto) {
+        var vistos = {}, bts = []; if (exceto) vistos[exceto.tipo + '|' + exceto.titulo] = 1;
+        (alt || []).forEach(function (h) { var e = h.e, k = e.tipo + '|' + e.titulo; if (vistos[k] || bts.length >= 3 || (e.tipo === 'guia' && exceto && exceto.tipo !== 'guia')) return; vistos[k] = 1; bts.push({ i: e.tipo === 'script' ? 'message-square-text' : e.tipo === 'telefone' ? 'phone' : 'list', t: cortar(ROT[e.tipo] + ': ' + e.titulo, 42), f: function () { aprendeClique(e); mostrarEntrada(e, null, false); } }); });
+        return bts;
+    }
+    function mostrarEntrada(e, alt, incerto, prefixo, proc, nota) {
+        ctx.ult = e; var bts = [], ab = ABAS[e.tab] || '';
+        var t = e.tipo === 'guia' ? '' : (incerto ? 'Será que é este? ' : 'Achei: ') + 'este ' + ROT[e.tipo] + (e.tab ? ' fica na aba ' + ab + '.' : '.');
+        if (e.tipo === 'guia' && e.kb && e.kb.dica) bts.push({ i: 'search', t: 'Dica de carimbo', f: function () { processar('dica de carimbo', true); } });
+        if (prefixo) { t = prefixo + '\n\n' + t; bts.push(botaoSofia()); }
+        else if (proc || e.tipo === 'fluxo') { t += (t ? '\n\n' : '') + 'Para regras e procedimentos completos, consulte o Copilot Sofia, a IA da empresa. Eu só mostro o que está no portal.'; bts.push(botaoSofia()); }
+        altBts(alt, e).forEach(function (b) { bts.push(b); });
+        if (nota) t = nota + (t ? '\n\n' + t : '');
+        P.ajudas++; ganhar(2, true); salvar();
+        var cx0 = el('div', 'rb-env-cx'); cx0.appendChild(caixa(e)); cx0.appendChild(linhaFeedback(ctx.q || ''));
+        return dizer(t || ' ', bts, null, cx0);
+    }
+    /* administrador/desenvolvedor: indicar slides, formulários, scripts e funções para enviar ao agente */
+    var TEMA_FORA = { indicar: 1, indique: 1, indica: 1, enviar: 1, envie: 1, mandar: 1, mande: 1, recomendar: 1, recomende: 1, divulgar: 1, divulgue: 1, comunicar: 1, agente: 1, time: 1, equipe: 1, pessoal: 1, funcao: 1 };
+    function funcoes() { return guia().filter(function (e) { return e.tab && (e.kb.n || 0) <= nivelRobo(); }); }
+    function listaFuncoes() {
+        var l = funcoes(), vistos = {}, bts = [];
+        l.forEach(function (e) { if (vistos[e.tab] || bts.length >= 9) return; vistos[e.tab] = 1; bts.push({ i: ICONE_TIPO.guia, t: ABAS[e.tab] || e.titulo, f: function () { mostrarEntrada(e, null, false); } }); });
+        return dizer('Estas são as funções do portal que você pode indicar aos agentes. Toque em uma para ver o resumo e enviar ao agente:', bts);
+    }
+    async function indicar(bruto, A) {
+        var cont = A.cont.filter(function (t) { return !TEMA_FORA[t]; }), A2 = { n: A.n, qt: A.qt, tipo: A.tipo, cont: cont };
+        if (!cont.length && !A.tipo) {
+            var sl = varrer().filter(function (e) { return e.tipo === 'slide'; }).slice(0, 4), bts = sl.map(function (e) { return { i: 'presentation', t: cortar(e.titulo, 40), f: function () { mostrarEntrada(e, null, false); } }; });
+            bts.push({ i: 'info', t: 'Funções do portal', f: function () { processar('funcoes do portal', true); } });
+            return dizer('Sobre qual assunto você quer orientar o agente? Escreva, por exemplo, "indicar slide de bagagem" ou "enviar formulário de reembolso". Também posso indicar os slides abaixo ou as funções do portal.', bts);
+        }
+        var hits = cont.length ? buscar(bruto, A2) : varrer().filter(function (e) { return e.tipo === A.tipo; }).map(function (e) { return { e: e, s: 1 }; });
+        var pref = hits.filter(function (h) { return A.tipo ? h.e.tipo === A.tipo : h.e.tipo !== 'fluxo'; }); hits = (pref.length ? pref : hits).slice(0, 3);
+        if (!hits.length) return dizer('Não encontrei esse assunto no portal para indicar. Tente outras palavras (ex.: "reembolso", "bagagem") ou veja as funções do portal.', [{ i: 'info', t: 'Funções do portal', f: function () { processar('funcoes do portal', true); } }]);
+        ctx.ult = hits[0].e; P.ajudas++; salvar();
+        for (var k = 0; k < hits.length; k++) await dizer(k === 0 ? 'Indico ' + (hits.length > 1 ? 'estes itens' : 'este item') + ' para enviar ao agente. Use "Enviar ao agente" para copiar a mensagem pronta:' : ' ', null, null, caixa(hits[k].e));
+    }
+    function botaoSofia() { return { i: 'sparkles', t: 'Abrir o Copilot Sofia', href: SOFIA, f: function () { uso('robo_sofia'); } }; }
+    function sofia(chave, nota) {
+        uso('robo_sofia'); var b = botaoSofia(); b.f = null;
+        return dizer(falar(chave || 'naoIA') + (nota ? '\n\n' + nota : ''), [b].concat(chave === 'semMatch' ? CHIPS.slice(1, 3).map(function (c) { return { i: c[0], t: c[1], f: function () { processar(c[2], true); } }; }) : []));
+    }
+
+    /* ----- intenções do dia a dia ----- */
+    var PROC = /\b(regra|regras|politica|politicas|procedimento|procedimentos|norma|normas|prazo|prazos|permitido|posso|devo|podemos|como (eu )?(faco|proceder|resolvo|trato|atendo|devo)|o que fazer|passo a passo|orientacao|orientacoes|e possivel|tem direito|direito)\b/;
+    var GEN = /\b(escreva|escrever|redija|redigir|resuma|resumir|traduza|traduzir|gere|gerar|crie|criar|elabore|elaborar|analise|analisar|compare|comparar|sugira|sugerir|opine|invente|corrija|corrigir|reescreva|parafraseie|calcule|calcular|pesquise|pesquisar|responda|responder|decida|decidir)\b/;
+    var EXPL_IA = /\b(ia|chat ?gpt|gpt|gemini|inteligencia artificial|llm|sofia)\b|como se (fosse|voce fosse)|aja como|finja|voce (e|eh) (uma )?(ia|inteligente|robo inteligente)|me ajuda a (pensar|decidir|responder|resolver)|use sua inteligencia/;
+    var CAP = /o que (voce|vc) (sabe|faz|pode)|^(ajuda|help|menu|comandos?)$|como (voce )?(me )?ajuda|para que (voce )?serve|o que posso (te )?(perguntar|pedir)/;
+    var PERDIDO = /perdid|nao sei (onde|o que|por onde|como comecar)|nao (acho|encontro|consigo achar|consigo encontrar)|onde estou|em que aba|por onde (comeco|comecar)|primeira vez|sou novo|me guia|me ensina|tour/;
+    var LISTA = /\b(quais|lista|listar|todos|todas|quantos|quantas|existem|tem)\b/;
+    function abaAtual() { var p = d.querySelector('.panel:not([hidden])'); return p ? p.id : ''; }
+    function exemplos() {
+        var l = varrer(), o = [], tipos = ['script', 'form', 'telefone', 'sistema'];
+        tipos.forEach(function (t) { var c = l.filter(function (e) { return e.tipo === t; }); if (c.length) { var e = c[Math.floor(Math.random() * c.length)]; o.push({ i: t === 'script' ? 'message-square-text' : t === 'telefone' ? 'phone' : 'list', t: cortar(ROT[t] + ': ' + e.titulo, 40), f: function () { mostrarEntrada(e, null, false); } }); } });
+        return o;
+    }
+    function capacidades() {
+        return dizer('Posso: achar qualquer sistema, formulário, slide, script ou telefone do portal e mostrar onde está (abro a aba e destaco na tela); deixar scripts, links e telefones prontos para copiar; explicar cada aba; indicar o que fazer em um assunto dos Fluxos; e dar pistas dos carimbos. Escreva do seu jeito, por exemplo: "script de atraso", "formulário de reembolso" ou "telefone do suporte".\n\nQuando as regras não bastam, uso uma IA só para dúvidas do portal (ela pode errar). Para textos, análises e procedimentos fora do portal, use o Copilot Sofia.', exemplos().concat([botaoSofia()]));
+    }
+    function guiaPerdido() {
+        var tab = abaAtual(), a = ABAS[tab], k = tab ? KB.filter(function (e) { return KBABA[e.k[0]] === tab; })[0] : null;
+        var t = 'Calma, eu ajudo.' + (a ? ' Agora você está na aba ' + a + '.' + (k ? '\n\n' + k.r : '') : '') + '\n\nMe diga o que procura (ex.: "formulário de reembolso", "script de confirmação de voo", "telefone do suporte") ou vá direto a uma aba:';
+        var bts = [['sistemas', 'list'], ['forms', 'file-text'], ['fluxos', 'route'], ['scripts', 'message-square-text'], ['telefones', 'phone'], ['slides', 'book-open']].map(function (x) { return { i: x[1], t: ABAS[x[0]], f: function () { irParaAba(x[0]); if (ctxCelular()) fechar(); } }; });
+        return dizer(t, bts);
+    }
+    function listarTipo(tipo, nomeTipo) {
+        var l = varrer().filter(function (e) { return e.tipo === tipo; }), tab = TIPO_ABA[tipo];
+        if (tipo === 'fluxo') return dizer('Os Fluxos têm ' + fluxos().length + ' itens, organizados por SAG, área e assunto. Abra a aba Fluxos e escolha a sua SAG, ou me diga o assunto (ex.: "bagagem violada") que eu procuro.', [{ i: 'map-pin', t: 'Abrir a aba Fluxos', p: true, f: function () { irParaAba('fluxos'); if (ctxCelular()) fechar(); } }]);
+        if (!l.length) return dizer('Ainda não consegui ler os ' + ROTS[tipo] + ' na tela (eles carregam do banco do portal). Abra a aba ' + ABAS[tab] + ' e pergunte de novo.', [{ i: 'map-pin', t: 'Abrir ' + ABAS[tab], f: function () { irParaAba(tab); if (ctxCelular()) fechar(); } }]);
+        var bts = l.slice(0, 6).map(function (e) { return { i: 'eye', t: cortar(e.titulo, 40), f: function () { mostrarEntrada(e, null, false); } }; });
+        bts.push({ i: 'map-pin', t: 'Abrir ' + ABAS[tab], f: function () { irParaAba(tab); if (ctxCelular()) fechar(); } });
+        return dizer('O portal tem ' + l.length + ' ' + (l.length === 1 ? ROT[tipo] : ROTS[tipo]) + (l.length > 6 ? '. Estes são alguns (para o resto, abra a aba ou me diga o nome):' : ':'), bts);
+    }
+    /* "copiar", "o link", "onde fica" logo depois de eu ter mostrado algo */
+    function seguir(q) {
+        var e = ctx.ult; if (!e || q.split(' ').length > 4) return false;
+        if (/\b(copi\w*|copia)\b/.test(q)) {
+            if (e.tipo === 'script') { copiar(textoScript(e), 'O script'); return true; }
+            if (e.tipo === 'telefone' && e.nums.length) { copiar(e.nums[0], 'O número'); return true; }
+            if (e.link) { copiar(e.link, 'O link'); return true; }
+        }
+        if (/\blink\b/.test(q) && e.link) { copiar(e.link, 'O link'); return true; }
+        if (/\b(onde|mostr\w*|abr\w*|leva\w*|ir)\b/.test(q) && e.tab && (q.split(' ').length <= 2 || /\b(isso|esse|essa|ele|ela|dele|dela|aqui)\b/.test(q))) { mostrarNoPortal(e); return true; }
+        return false;
+    }
+
+    /* ---------- interface ---------- */
+    var papelEl, fab, painel, msgs, chips, entrada, env, nivelTx, nivelBarra, menu, dot;
+    function atualizarTopo() { if (!nivelTx) return; if (papelEl) { papelEl.textContent = papelTxt(); papelEl.hidden = !papelTxt(); } var i = nivel(), a = NIVEIS[i][0], b = NIVEIS[i + 1] ? NIVEIS[i + 1][0] : null; nivelTx.textContent = 'Nível ' + (i + 1) + ' · ' + NIVEIS[i][1] + ' · ' + P.xp + ' XP'; nivelBarra.style.width = (b ? Math.round((P.xp - a) / (b - a) * 100) : 100) + '%'; }
+    function botao(x) {
+        var b = comIcone(x.href ? 'a' : 'button', 'rb-bt' + (x.p ? ' rb-bt--p' : ''), x.i, x.t);
+        if (x.href) { b.href = x.href; b.target = '_blank'; b.rel = 'noopener noreferrer'; if (x.f) b.addEventListener('click', function () { x.f(); }); }
+        else { b.type = 'button'; b.addEventListener('click', function () { if (x.uma) b.parentNode.querySelectorAll('button').forEach(function (y) { y.disabled = true; }); x.f(); }); }
+        return b;
+    }
+    function msg(quem, texto, botoes, meta, extra) {
+        var m = el('div', 'rb-m rb-m--' + quem); if (quem === 'robo') m.appendChild(avatar());
+        var c = el('div', 'rb-c'), t = el('div', 'rb-t', texto); if (String(texto || '').trim()) c.appendChild(t);
+        if (meta) c.appendChild(el('div', 'rb-meta', meta));
+        if (extra) c.appendChild(extra);
+        if (botoes && botoes.length) { var bs = el('div', 'rb-bts'); botoes.forEach(function (x) { bs.appendChild(botao(x)); }); c.appendChild(bs); }
+        m.appendChild(c); msgs.appendChild(m); while (msgs.children.length > 60) msgs.removeChild(msgs.firstChild); msgs.scrollTop = msgs.scrollHeight; return t;
+    }
+    async function dizer(texto, botoes, meta, extra) {
+        var ind = el('div', 'rb-m rb-m--robo'); ind.appendChild(avatar()); var dg = el('div', 'rb-t rb-dig'); dg.innerHTML = '<i></i><i></i><i></i>'; ind.appendChild(dg); msgs.appendChild(ind); msgs.scrollTop = msgs.scrollHeight;
+        await espera(reduz() ? 60 : 280 + Math.min(String(texto).length * 3, 600)); ind.remove(); return msg('robo', texto, botoes, meta, extra);
+    }
+    var CHIPS = [['search', 'Dica de carimbo', 'dica de carimbo'], ['route', 'Estou perdido', 'estou perdido'], ['info', 'O que você sabe fazer?', 'o que voce sabe fazer'], ['chart-column', 'Meu progresso', 'meu progresso']];
+    function montarChips() {
+        chips.textContent = ''; CHIPS.forEach(function (c) { var b = comIcone('button', 'rb-bt', c[0], c[1]); b.type = 'button'; b.addEventListener('click', function () { processar(c[2], true); }); chips.appendChild(b); });
+        if (ehGestor()) [['rb-send', 'Indicar ao agente', 'indicar ao agente'], ['info', 'Funções do portal', 'funcoes do portal']].concat(ehDev() ? [['graduation-cap', 'Ensinar o robô', 'ensinar o robo']] : []).forEach(function (c) { var b = comIcone('button', 'rb-bt rb-bt--ag', c[0], c[1]); b.type = 'button'; b.addEventListener('click', function () { processar(c[2], true); }); chips.insertBefore(b, chips.firstChild); });
+        var s = botao({ i: 'sparkles', t: 'Copilot Sofia (IA)', href: SOFIA, f: function () { uso('robo_sofia'); } }); chips.appendChild(s);
+    }
+
+    function progresso() {
+        var i = nivel(), a = agente(), est = estado(), t = 'Nível ' + (i + 1) + ' · ' + NIVEIS[i][1] + ' (' + P.xp + ' XP)\nJá ajudei você ' + P.ajudas + ' vez(es).';
+        if (est && est.participa) t += '\nPassaporte real: ' + Object.keys(est.carimbos).length + ' de ' + est.total + ' carimbos.';
+        if (!a) t += '\n\nEntre com BP + senha para o seu progresso ficar salvo no seu nome.';
+        dizer(t, [{ i: 'search', t: 'Dica de carimbo', f: function () { processar('dica de carimbo', true); } }]);
+    }
+    function estado() { try { return window.PortalDesafio && window.PortalDesafio.estado ? window.PortalDesafio.estado() : null; } catch (e) { return null; } }
+
+    function dicaCarimbo() {
+        if (!agente()) return dizer(falar('semLogin'));
+        var est = estado();
+        if (!est) return dizer('Ainda não consegui ler o seu passaporte. Tente de novo em instantes.');
+        if (!est.carregado) return dizer(falar('carregando'));
+        if (!est.participa) return dizer(falar('semDesafio'));
+        var falta = Object.keys(HINTS).filter(function (k) { return !est.carimbos[k]; });
+        if (!falta.length) return dizer(falar('todos'));
+        falta.sort(function (a, b) { return (P.dicas[a] || 0) - (P.dicas[b] || 0); });
+        var k = falta[0], n = P.dicas[k] || 0; mostrarDica(k, n, falta.length, est.total);
+    }
+    function mostrarDica(k, n, faltam, total) {
+        if (n >= 2 && !P.diretas[k]) {
+            if (P.expl.d !== hoje()) P.expl = { d: hoje(), n: 0 };
+            if (P.expl.n >= CFG.DICAS_DIRETAS_DIA) return dizer('Hoje eu já dei ' + CFG.DICAS_DIRETAS_DIA + ' respostas diretas Para o desafio continuar divertido, tente descobrir esta com as pistas anteriores ou volte amanhã.');
+            P.expl.n++; P.diretas[k] = 1;
+        }
+        if ((P.dicas[k] || 0) <= n && n < 3) { P.dicas[k] = n + 1; ganhar(4, true); }
+        P.ajudas++; salvar();
+        var rotulo = ['Pista 1 de 3 (bem vaga)', 'Pista 2 de 3', 'Pista 3 de 3 (o passo a passo)'][Math.min(n, 2)], bts = [];
+        if (n < 2) bts.push({ t: 'Mais uma pista', uma: true, f: function () { mostrarDica(k, n + 1, faltam, total); } });
+        bts.push({ t: 'Outro carimbo', uma: true, f: function () { dicaCarimbo(); } });
+        dizer(HINTS[k][Math.min(n, 2)] + (n >= 2 ? '\n\nAgora faça no portal de verdade: o carimbo só vale lá' : ''), bts, rotulo + ' · faltam ' + faltam + ' de ' + total + ' carimbos');
+    }
+
+    /* o caminho de toda mensagem do agente */
+    async function processar(texto, interno) {
+        if (ocupado) return; carregarP();
+        var bruto = String(texto || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, CFG.MAX_ENTRADA); if (!bruto) return;
+        if (SENSIVEL.test(bruto)) { msg('eu', '••• mensagem apagada •••'); return dizer(falar('sensivel')); }
+        msg('eu', bruto); var q = norm(bruto);
+        var p = pausaRestante(); if (p) return dizer(falar('pausa', { min: p }));
+        if (!interno) {
+            if (Date.now() - ultima.t < CFG.INTERVALO_MS || limiteMsg()) return dizer(falar('devagar'));
+            if (q === ultima.q && Date.now() - ultima.t < 60000) return dizer(falar('repetida'));
+        }
+        ultima = { q: q, t: Date.now() }; ctx.q = bruto; ckAtual = chaveDe(bruto); ocupado = true; env.disabled = true; uso('robo');
+        try {
+            if (BURLA.test(q)) { violar(); return await dizer(falar('burla'), [{ i: 'search', t: 'Dica de carimbo', f: function () { processar('dica de carimbo', true); } }]); }
+            if (INJECAO.test(q)) { violar(); return await dizer(falar('injecao')); }
+            if (/^(oi|ola|opa|bom dia|boa tarde|boa noite|e ai|hello)\b/.test(q) && q.length < 25) return await dizer(falar('oi'));
+            if (/obrigad|valeu|brigad/.test(q)) return await dizer(falar('obrigado'));
+            if (/quem (e|eh) voce|o que voce (e|eh)|voce (e|eh) (uma )?(ia|robo|bot)\b|voce usa (ia|inteligencia)|como funciona (o )?robo|qual (e|eh) (o )?seu nome/.test(q)) return await dizer(falar('quem'), [botaoSofia()]);
+            if (EXPL_IA.test(q) && !/\bsofia\b/.test(q)) return await sofia('naoIA');
+            if (/\bsofia\b|copilot/.test(q)) return await dizer('O Copilot Sofia é a IA oficial para os agentes: peça a ela perguntas, procedimentos, textos e análises. Eu sou o guia do portal.', [botaoSofia()]);
+            if (/meu progresso|meu nivel|como estou|quantos carimbos|minha evolucao/.test(q)) return progresso();
+            if (/\b(dicas?|pistas?|carimbos?|o que falta|me ajuda a (achar|descobrir)|segredo)\b/.test(q) && !/(o que (e|eh|sao)|como funciona|para que serve)/.test(q)) return await dicaCarimbo();
+            if (CAP.test(q)) return await capacidades();
+            if (PERDIDO.test(q) && q.split(' ').length <= 8) return await guiaPerdido();
+            if (ehGestor() && /fun[cç][oõ]es (do )?(portal|admin)|o que (posso|devo) (divulgar|indicar)/.test(q)) return await listaFuncoes();
+            if (ehGestor() && /\b(indic\w*|enviar|envie|mandar|mande|recomend\w*|divulg\w*)\b/.test(q) && /\b(agente|agentes|equipe|time|pessoal)\b|\b(indic\w*|divulg\w*|recomend\w*)\b/.test(q)) return await indicar(bruto, analisar(bruto));
+            if (seguir(q)) return;
+            if (/^copi(ar|a)$/.test(q)) return await dizer('Eu copio scripts, links e telefones para você. Me diga qual (ex.: "script de atraso" ou "telefone do suporte") que eu mostro e deixo pronto para copiar.');
+            if (ehGestor() && !ehDev() && /\b(ensinar (o )?robo|ensine o robo|fila de revisao|perguntas sem resposta)\b/.test(q)) return await dizer('A fila para ensinar o robô fica no painel dos desenvolvedores. Se você achou uma resposta ruim, use o botão "Não ajudou" logo abaixo dela: ela vai direto para essa fila.');
+            if (ehDev() && /\b(revisar|revisao|ensinar (o )?robo|ensine o robo|perguntas sem resposta|fila de revisao|melhorias)\b/.test(q)) { var hv = el('div'); revisao(hv); return await dizer('Aqui está a fila para ensinar o robô. Você também pode exportar e importar tudo em arquivo JSON.', null, null, hv); }
+            var vv = APR.vinc[ckAtual];
+            if (vv && vv.length) { var ents = vv.map(achaEntrada).filter(Boolean); if (ents.length) return await mostrarEntrada(ents[0], ents.slice(1).map(function (x) { return { e: x, s: 1 }; }), false, '', false, 'Resposta cadastrada pela equipe do portal:'); }
+            var A = analisar(bruto), gen = GEN.test(q);
+            if (A.tipo && !A.cont.length) { var apenas = A.tipo; return await listarTipo(apenas); }
+            if (A.tipo && LISTA.test(q) && A.cont.length === 0) return await listarTipo(A.tipo);
+            var hits = buscar(bruto, A), top = hits[0], proc = PROC.test(q), forte = !!(top && top.s >= .5);
+            var altDe = function (t) { return hits.slice(1).filter(function (h) { return h.s >= Math.max(.3, t.s * .6); }); };
+            /* 1) a regra tem certeza e o pedido é simples: responde sozinha (rápido, de graça e sem enviar nada para fora) */
+            if (forte && !gen && !proc) return await mostrarEntrada(top.e, altDe(top), false, '', false);
+            /* 2) a regra não basta (procedimento, pedido de texto, resposta incerta ou nada achado): a IA pensa em cima do que o portal mostra */
+            if ((A.cont.length || A.tipo) && await tentarIA(bruto, hits.slice(0, CFG.IA_MAX_CTX))) return;
+            /* 3) sem IA (desligada, sem login, limite ou erro): as regras respondem como antes */
+            if (forte) return await mostrarEntrada(top.e, altDe(top), false, gen ? 'Eu não crio textos para você, mas achei este material do portal que pode servir:' : '', proc);
+            if (gen) return await sofia('naoIA');
+            if (top) { registrarPergunta(bruto, 'sem_resposta'); return await mostrarEntrada(top.e, altDe(top), true, '', proc); }
+            return await sofia('semMatch', registrarPergunta(bruto, 'sem_resposta') ? 'Anotei essa pergunta (sem nome nem BP) para os desenvolvedores me ensinarem.' : (!agente() ? falar('iaSemLogin') : ''));
+        } finally { ocupado = false; env.disabled = false; entrada.focus && entrada.focus({ preventScroll: true }); }
+    }
+
+    function menuItem(t, f, i) { var b = comIcone('button', null, i, t); b.type = 'button'; b.addEventListener('click', function () { menu.hidden = true; f(); }); return b; }
+    function montarMenu() {
+        menu.textContent = '';
+        menu.appendChild(menuItem('Meu progresso', progresso, 'chart-column'));
+        menu.appendChild(menuItem('O que o robô sabe fazer', function () { processar('o que voce sabe fazer', true); }, 'info'));
+        menu.appendChild(menuItem(P.iaOff ? 'Ligar a IA nas respostas' : 'Desligar a IA nas respostas', function () { P.iaOff = !P.iaOff; salvar(); montarMenu(); dizer(P.iaOff ? 'Pronto: a IA está desligada para você. Eu respondo só com as regras e com o que o portal mostra.' : 'IA ligada de novo. Ela só entra quando as minhas regras não bastam.'); }, 'sparkles'));
+        if (agente() && CFG.IA_ATIVA !== false) menu.appendChild(el('small', 'rb-menu-nota', 'IA hoje: ' + (P.ia && P.ia.d === hoje() ? P.ia.n : 0) + ' de ' + CFG.IA_LIMITE_DIA + ' respostas'));
+        menu.appendChild(menuItem('Abrir o Copilot Sofia (IA)', function () { uso('robo_sofia'); window.open(SOFIA, '_blank', 'noopener,noreferrer'); }, 'sparkles'));
+        menu.appendChild(el('hr')); menu.appendChild(menuItem('Apagar meu progresso com o robô', function () { dizer('Tem certeza? Vou esquecer o seu nível e as dicas que já te dei.', [{ t: 'Sim, apagar', p: true, uma: true, f: function () { try { localStorage.removeItem(chave()); } catch (e) { /* ignora */ } carregarP(); atualizarTopo(); dizer('Feito. Recomeçamos do zero!'); } }, { t: 'Não', uma: true, f: function () { dizer('Ufa, seguimos juntos.'); } }]); }, 'trash-2'));
+    }
+    var aberto = false;
+    function abrir() {
+        carregarP(); P.visitas++; salvar(); aberto = true; painel.hidden = false; fab.hidden = true; if (dot) dot.hidden = true; montarMenu(); atualizarTopo();
+        if (!msgs.children.length) {
+            var a = agente(); (async function () {
+                await dizer(P.intro ? falar('volta') : falar('oi'));
+                if (!P.intro) { await dizer(falar('intro')); if (!a) await dizer('Dica: entre com BP + senha para o robô guardar o seu progresso e saber quais carimbos você ainda não achou.'); P.intro = true; salvar(); }
+                if (ehGestor()) await dizer('Modo ' + papelTxt() + ': além de achar qualquer coisa no portal, eu indico slides, formulários, scripts e funções para você enviar aos agentes. Cada item vem em um box com o botão "Enviar ao agente", que copia uma mensagem pronta com o link.', [{ i: 'rb-send', t: 'Indicar ao agente', p: true, f: function () { processar('indicar ao agente', true); } }, { i: 'info', t: 'Funções do portal', f: function () { processar('funcoes do portal', true); } }]);
+                dizer('O que você quer fazer agora?', [{ i: 'route', t: 'Estou perdido', f: function () { processar('estou perdido', true); } }, { i: 'search', t: 'Dica de carimbo', f: function () { processar('dica de carimbo', true); } }]);
+            })();
+        }
+        setTimeout(function () { entrada.focus({ preventScroll: true }); }, 50);
+    }
+    function fechar() { aberto = false; painel.hidden = true; menu.hidden = true; fab.hidden = false; }
+    function montar() {
+        fab = el('button', 'rb-fab'); fab.type = 'button'; fab.setAttribute('aria-label', 'Abrir o Robô Lua, assistente do portal'); fab.appendChild(avatar()); fab.appendChild(el('span', 'rb-fab-tx', 'Robô Lua'));
+        dot = el('i', 'rb-fab-dot'); carregarP(); dot.hidden = !!P.intro; fab.appendChild(dot); fab.addEventListener('click', abrir);
+        painel = el('section', 'rb-painel'); painel.hidden = true; painel.setAttribute('role', 'dialog'); painel.setAttribute('aria-label', 'Robô Lua, assistente do portal');
+        var topo = el('div', 'rb-topo'); topo.appendChild(avatar()); var q = el('div', 'rb-quem'), tl = el('div', 'rb-tl'); tl.appendChild(el('strong', null, 'Robô Lua')); papelEl = el('span', 'rb-papel'); papelEl.hidden = true; tl.appendChild(papelEl); q.appendChild(tl); nivelTx = el('small'); q.appendChild(nivelTx); var br = el('div', 'rb-barra'); nivelBarra = el('i'); br.appendChild(nivelBarra); q.appendChild(br); topo.appendChild(q);
+        var mb = comIcone('button', 'rb-x', 'rb-dots'); mb.type = 'button'; mb.setAttribute('aria-label', 'Mais opções'); mb.addEventListener('click', function () { montarMenu(); menu.hidden = !menu.hidden; });
+        var xb = comIcone('button', 'rb-x', 'x'); xb.type = 'button'; xb.setAttribute('aria-label', 'Fechar o robô'); xb.addEventListener('click', fechar); topo.appendChild(mb); topo.appendChild(xb);
+        menu = el('div', 'rb-menu'); menu.hidden = true; topo.appendChild(menu);
+        msgs = el('div', 'rb-msgs'); msgs.setAttribute('role', 'log'); msgs.setAttribute('aria-live', 'polite'); chips = el('div', 'rb-chips');
+        var f = el('form', 'rb-form'); f.autocomplete = 'off'; entrada = el('input', 'rb-in'); entrada.type = 'text'; entrada.maxLength = CFG.MAX_ENTRADA; entrada.placeholder = 'Pergunte ou diga o que procura no portal…'; entrada.setAttribute('aria-label', 'Sua pergunta para o robô'); entrada.autocomplete = 'off';
+        env = comIcone('button', 'rb-env', 'rb-send'); env.type = 'submit'; env.setAttribute('aria-label', 'Enviar'); f.appendChild(entrada); f.appendChild(env);
+        f.addEventListener('submit', function (e) { e.preventDefault(); var v = entrada.value; entrada.value = ''; processar(v, false); });
+        var rod = el('div', 'rb-rod'); rod.appendChild(el('span', null, 'Robô com IA (pode errar; confirme antes de agir) · não digite senhas nem dados de passageiros · perguntas sem resposta ou marcadas "não ajudou" vão, sem nome nem BP, para os desenvolvedores me melhorarem'));
+        painel.appendChild(topo); painel.appendChild(msgs); painel.appendChild(chips); painel.appendChild(f); painel.appendChild(rod);
+        painel.addEventListener('keydown', function (e) { if (e.key === 'Escape') { e.stopPropagation(); if (!menu.hidden) menu.hidden = true; else fechar(); } });
+        d.addEventListener('click', function (e) { if (!menu.hidden && !e.target.closest('.rb-menu, .rb-x')) menu.hidden = true; });
+        painel.addEventListener('click', function (e) { if (!menu.hidden && !e.target.closest('.rb-menu, .rb-x')) menu.hidden = true; });
+        miniSprite(); d.body.appendChild(fab); d.body.appendChild(painel); montarChips(); atualizarTopo();
+    }
+    /* =====================================================================
+       APRENDIZADO: o robô melhora com a ajuda da equipe (sem IA)
+       • perguntas que ele não soube responder (ou "não ajudou") vão para uma fila — só o texto curto, sem nome nem BP;
+       • administradores ensinam: sinônimos ("mala" = "bagagem") e respostas cadastradas ("esta pergunta => este item");
+       • cliques em resultados alternativos sobem esses resultados nas próximas vezes;
+       • tudo pode ser exportado/importado em um arquivo JSON, e o arquivo robo-melhorias.json (na raiz do site) também é lido.
+       ===================================================================== */
+    var APR = { vinc: {}, cliq: {}, t: 0, p: null, arquivo: false, banco: false };
+    var ckAtual = '', jaReg = {};
+    function chaveDe(t) { var vistos = {}, o = []; toks(t).forEach(function (x) { if (!vistos[x]) { vistos[x] = 1; o.push(x); } }); return o.sort().join(' '); }
+    function banco() { return window.suporteLuaSb || null; }
+    function rpc(nome, args) {
+        var c = banco(); if (!c) return Promise.resolve({ error: { message: 'sem banco' } });
+        try { return Promise.resolve(c.rpc(nome, args || {})).then(function (r) { return r || { error: { message: 'sem resposta' } }; }, function (e) { return { error: e || { message: 'erro' } }; }); } catch (e) { return Promise.resolve({ error: e }); }
+    }
+    function semFuncao(r) { return !!(r && r.error && /robo_|function|schema cache|does not exist/i.test(String(r.error.message || ''))); }
+    function aplicarSin(a, b) {
+        var x = norm(a), y = norm(b); if (!x || !y || /\s/.test(x) || /\s/.test(y)) return; x = stem(x); y = stem(y); if (x === y) return;
+        var g = (GRP[x] || [x]).concat(GRP[y] || [y]).filter(function (v, i, arr) { return arr.indexOf(v) === i; }); g.forEach(function (v) { GRP[v] = g; });
+    }
+    function lim(v, n) { return typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, n || 120) : ''; }
+    var TIPOS_OK = { sistema: 1, form: 1, slide: 1, script: 1, telefone: 1, fluxo: 1, guia: 1 };
+    /* lê o conteúdo de um arquivo de melhorias com todo o cuidado: só aceita texto curto, de tipos conhecidos */
+    function normalizarMelhorias(j) {
+        var o = { sin: [], vinc: [] }; if (!j || typeof j !== 'object') return o;
+        (Array.isArray(j.sinonimos) ? j.sinonimos : []).slice(0, 500).forEach(function (s) { var a = lim(s && s.palavra, 40), b = lim(s && s.equivale, 40); if (a && b && !/\s/.test(norm(a)) && !/\s/.test(norm(b))) o.sin.push({ a: a, b: b }); });
+        (Array.isArray(j.vinculos) ? j.vinculos : []).slice(0, 500).forEach(function (v) {
+            var texto = lim(v && (v.pergunta || v.texto), 160), t = v && v.alvo && lim(v.alvo.tipo, 12), ti = v && v.alvo && lim(v.alvo.titulo, 160), ck = chaveDe(texto);
+            if (ck && TIPOS_OK[t] && ti) o.vinc.push({ chave: ck, texto: texto, tipo: t, titulo: ti });
+        });
+        return o;
+    }
+    function aplicarMelhorias(m) {
+        m.sin.forEach(function (s) { aplicarSin(s.a, s.b); });
+        m.vinc.forEach(function (v) { var l = APR.vinc[v.chave] = APR.vinc[v.chave] || []; if (!l.some(function (x) { return x.tipo === v.tipo && x.titulo === v.titulo; })) l.push({ tipo: v.tipo, titulo: v.titulo }); });
+    }
+    function carregarApr(forca) {
+        if (!forca && APR.p && Date.now() - APR.t < 600000) return APR.p; APR.t = Date.now();
+        var arq = fetch('robo-melhorias.json', { cache: 'no-cache' }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; });
+        APR.p = Promise.all([arq, rpc('robo_ajustes'), rpc('robo_cliques')]).then(function (r) {
+            if (r[0]) { APR.arquivo = true; aplicarMelhorias(normalizarMelhorias(r[0])); }
+            if (r[1].data) { APR.banco = true; var m = { sin: [], vinc: [] }; r[1].data.forEach(function (a) { if (a.tipo === 'sinonimo') m.sin.push({ a: a.chave, b: a.valor }); else if (a.tipo === 'vinculo') { var p = String(a.valor).split('|'); m.vinc.push({ chave: a.chave, texto: a.texto || '', tipo: p[0], titulo: p.slice(1).join('|') }); } }); aplicarMelhorias(m); }
+            if (r[2].data) { APR.cliq = {}; r[2].data.forEach(function (c) { (APR.cliq[c.chave] = APR.cliq[c.chave] || {})[c.alvo] = Number(c.n); }); }
+            return APR;
+        });
+        return APR.p;
+    }
+    function achaEntrada(v) {
+        var alvo = norm(v.titulo), l = varrer().concat(fluxos(), guia());
+        for (var i = 0; i < l.length; i++) if (l[i].tipo === v.tipo && norm(l[i].titulo) === alvo) return l[i];
+        return null;
+    }
+    /* fila: guarda só o texto curto da pergunta, nunca nome/BP, e nunca dados pessoais */
+    function registrarPergunta(texto, motivo, resposta) {
+        if (!agente()) return false; /* a fila só recebe de agente logado (anti-spam); sem nome nem BP, só o texto curto */
+        var t = String(texto || '').replace(/\s+/g, ' ').trim().slice(0, 160); if (t.length < 3) return false;
+        if (/\d{6,}|@|\bsenha\b|\bcpf\b/i.test(t) || SENSIVEL.test(t)) return false;
+        var ck = chaveDe(t); if (!ck) return false; var k = ck + '|' + motivo; if (jaReg[k]) return true; jaReg[k] = 1;
+        var args = { p_chave: ck, p_texto: t, p_motivo: motivo };
+        if (motivo === 'ia_ruim') { var rr = String(resposta || '').replace(/\s+/g, ' ').trim().slice(0, 600); args.p_resposta = rr && !SENSIVEL.test(rr) ? rr : null; }
+        rpc('robo_registrar_pergunta', args); return true;
+    }
+    function aprendeClique(e) {
+        if (!ckAtual) return; var alvo = e.tipo + '|' + e.titulo, k = 'c|' + ckAtual + '|' + alvo; if (jaReg[k]) return; jaReg[k] = 1;
+        var m = APR.cliq[ckAtual] = APR.cliq[ckAtual] || {}; m[alvo] = (m[alvo] || 0) + 1; rpc('robo_clique_registrar', { p_chave: ckAtual, p_alvo: alvo });
+    }
+    /* "isso ajudou?" abaixo das respostas */
+    function linhaFeedback(pergunta, respostaIA) {
+        var l = el('div', 'rb-fb'); l.appendChild(el('span', null, 'Isso ajudou?'));
+        function fim(txt) { l.textContent = ''; l.appendChild(el('span', 'rb-fb-ok', txt)); }
+        var s = comIcone('button', 'rb-fbbtn', 'check', 'Ajudou'); s.type = 'button'; s.addEventListener('click', function () { uso('robo_util'); fim('Obrigado pelo retorno!'); });
+        var n = comIcone('button', 'rb-fbbtn rb-fbbtn--n', 'x', 'Não ajudou'); n.type = 'button';
+        n.addEventListener('click', function () { uso('robo_inutil'); var ok = registrarPergunta(pergunta, respostaIA ? 'ia_ruim' : 'nao_ajudou', respostaIA); fim('Obrigado! ' + (ok ? 'Anotei o caso (sem nome nem BP) para os desenvolvedores me melhorarem.' : '')); dizer('Se preferir, o Copilot Sofia pode ajudar com isso, ou tente me perguntar com outras palavras.', [botaoSofia()]); });
+        l.appendChild(s); l.appendChild(n); return l;
+    }
+
+    /* ---------- ensinar o robô: fila de revisão + arquivo JSON (só administradores e desenvolvedores) ---------- */
+    function baixarJSON(doc, nome, obj) {
+        var blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' }), url = (doc.defaultView || window).URL.createObjectURL(blob), a = doc.createElement('a');
+        a.href = url; a.download = nome; doc.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { try { (doc.defaultView || window).URL.revokeObjectURL(url); } catch (e) { /* ignora */ } }, 4000);
+    }
+    function revisao(host) {
+        host.textContent = ''; var raiz = el('div', 'rb-rev'); host.appendChild(raiz);
+        if (!ehDev()) { raiz.appendChild(el('p', 'rb-rev-msg', 'Só desenvolvedores ensinam o robô.')); return; }
+        var cab = el('div', 'rb-rev-cab'); cab.appendChild(el('strong', null, 'Ensinar o Robô Lua')); var bar = el('div', 'rb-rev-bar'); cab.appendChild(bar); raiz.appendChild(cab);
+        var status = el('p', 'rb-rev-msg'), listaP = el('div', 'rb-rev-lista'), listaA = el('div', 'rb-rev-lista');
+        function msgS(t, erro) { status.textContent = t; status.className = 'rb-rev-msg' + (erro ? ' is-err' : ''); }
+        var bAt = bBox('info', 'Atualizar', function () { carregar(); return undefined; }), bEx = bBox('copy', 'Exportar JSON', function () { return exportar(); }, '', 'Exportado', 'Falhou'), bIm = bBox('plus', 'Importar JSON', function () { arq.click(); return undefined; });
+        var arq = el('input'); arq.type = 'file'; arq.accept = '.json,application/json'; arq.hidden = true;
+        bar.appendChild(bAt); bar.appendChild(bEx); bar.appendChild(bIm); bar.appendChild(arq);
+        raiz.appendChild(status); raiz.appendChild(el('h4', null, 'Perguntas sem resposta')); raiz.appendChild(listaP); raiz.appendChild(el('h4', null, 'Já ensinado')); raiz.appendChild(listaA);
+
+        function carregar(manter, erro) {
+            msgS('Carregando…'); listaP.textContent = ''; listaA.textContent = '';
+            Promise.all([rpc('robo_perguntas_lista', { p_status: 'aberta' }), rpc('robo_ajustes_lista')]).then(function (r) {
+                if (r[0].error || r[1].error) { msgS(semFuncao(r[0]) || semFuncao(r[1]) ? 'Falta rodar o SQL 53 no Supabase para a fila funcionar. Enquanto isso, o arquivo robo-melhorias.json já é lido pelo robô.' : 'Não foi possível carregar agora (' + ((r[0].error || r[1].error).message || 'erro') + ').', true); return; }
+                if (manter) msgS(manter, erro); else msgS((r[0].data || []).length ? 'Toque em uma pergunta para ensinar o robô.' : 'Nenhuma pergunta pendente. O robô respondeu tudo o que chegou!');
+                (r[0].data || []).forEach(function (p) { listaP.appendChild(linhaPergunta(p)); });
+                if (!(r[1].data || []).length) listaA.appendChild(el('p', 'rb-rev-vazio', 'Nada ensinado ainda.'));
+                (r[1].data || []).forEach(function (a) {
+                    var l = el('div', 'rb-rev-aj'); l.appendChild(el('span', null, a.tipo === 'sinonimo' ? '"' + a.chave + '" = "' + a.valor + '"' : '"' + (a.texto || a.chave) + '" → ' + a.valor.replace('|', ': ')));
+                    var rm = comIcone('button', 'rb-rev-x', 'trash-2'); rm.type = 'button'; rm.setAttribute('aria-label', 'Remover'); rm.addEventListener('click', function () { rpc('robo_ajuste_remover', { p_id: a.id }).then(function (x) { if (x.error) msgS('Não consegui remover.', true); else { l.remove(); msgS('Removido. O robô esquece na próxima atualização da página.'); } }); });
+                    l.appendChild(rm); listaA.appendChild(l);
+                });
+            });
+        }
+        function linhaPergunta(p) {
+            var l = el('details', 'rb-rev-linha'), sm = el('summary'); sm.appendChild(el('strong', null, p.texto)); sm.appendChild(el('small', null, p.n_sem + ' sem resposta · ' + p.n_nao + ' "não ajudou"' + (p.n_ia ? ' · ' + p.n_ia + ' resposta(s) de IA ruim(ns)' : ''))); l.appendChild(sm);
+            var corpo = el('div', 'rb-rev-corpo'), sel = '', tok = el('div', 'rb-rev-toks'); if (p.ultima_resposta_ia) { corpo.appendChild(el('p', 'rb-rev-dica', 'Última resposta da IA marcada como ruim:')); corpo.appendChild(el('p', 'rb-rev-ia', p.ultima_resposta_ia)); } corpo.appendChild(el('p', 'rb-rev-dica', 'Sinônimo: toque na palavra que o robô não entendeu e diga a que ela equivale.'));
+            toks(p.texto).filter(function (t, i, a) { return a.indexOf(t) === i; }).forEach(function (t) { var b = el('button', 'rb-rev-tok', t); b.type = 'button'; b.addEventListener('click', function () { sel = t; tok.querySelectorAll('.rb-rev-tok').forEach(function (x) { x.classList.toggle('is-on', x === b); }); }); tok.appendChild(b); });
+            corpo.appendChild(tok);
+            var f1 = el('div', 'rb-rev-form'), eq = el('input'); eq.type = 'text'; eq.maxLength = 40; eq.placeholder = 'equivale a… (ex.: bagagem)'; var sv = bBox('check', 'Salvar sinônimo', function () {
+                if (!sel || !lim(eq.value, 40) || /\s/.test(norm(eq.value))) { msgS('Escolha uma palavra e digite uma só palavra equivalente.', true); return false; }
+                return rpc('robo_ajuste_salvar', { p_tipo: 'sinonimo', p_chave: sel, p_valor: lim(eq.value, 40) }).then(function (r) { if (r.error) { msgS('Não salvou: ' + r.error.message, true); return false; } aplicarSin(sel, eq.value); msgS('Sinônimo salvo e já valendo.'); carregar(); return undefined; });
+            }, '', 'Salvo', 'Confira os dados'); f1.appendChild(eq); f1.appendChild(sv); corpo.appendChild(f1);
+            corpo.appendChild(el('p', 'rb-rev-dica', 'Ou ligue a pergunta a um item do portal:'));
+            var f2 = el('div', 'rb-rev-form'), bu = el('input'), res = el('div', 'rb-rev-res'); bu.type = 'text'; bu.maxLength = 60; bu.placeholder = 'buscar item (ex.: reembolso)'; f2.appendChild(bu); corpo.appendChild(f2); corpo.appendChild(res);
+            var tmr = null; bu.addEventListener('input', function () { clearTimeout(tmr); tmr = setTimeout(function () {
+                res.textContent = ''; var q = lim(bu.value, 60); if (q.length < 3) return;
+                buscar(q, analisar(q)).slice(0, 5).forEach(function (h) { var b = bBox('map-pin', cortar(ROT[h.e.tipo] + ': ' + h.e.titulo, 46), function () {
+                    return rpc('robo_ajuste_salvar', { p_tipo: 'vinculo', p_chave: p.chave, p_valor: h.e.tipo + '|' + h.e.titulo, p_texto: p.texto }).then(function (r) { if (r.error) { msgS('Não salvou: ' + r.error.message, true); return false; } aplicarMelhorias({ sin: [], vinc: [{ chave: p.chave, texto: p.texto, tipo: h.e.tipo, titulo: h.e.titulo }] }); rpc('robo_pergunta_status', { p_chave: p.chave, p_status: 'resolvida' }); msgS('Pronto! Essa pergunta agora leva a "' + h.e.titulo + '".'); l.remove(); return undefined; });
+                }); res.appendChild(b); });
+            }, 250); });
+            var ac = el('div', 'rb-box-ac'); ac.appendChild(bBox('x', 'Ignorar', function () { return rpc('robo_pergunta_status', { p_chave: p.chave, p_status: 'ignorada' }).then(function () { l.remove(); return undefined; }); })); corpo.appendChild(ac);
+            l.appendChild(corpo); return l;
+        }
+        function exportar() {
+            return Promise.all([rpc('robo_ajustes_lista'), rpc('robo_perguntas_lista', { p_status: 'aberta' })]).then(function (r) {
+                if (r[0].error) { msgS(semFuncao(r[0]) ? 'Falta rodar o SQL 53 para exportar.' : 'Não consegui exportar agora.', true); return false; }
+                var obj = { versao: 1, exportadoEm: new Date().toISOString(), sinonimos: [], vinculos: [], perguntasPendentes: [] };
+                (r[0].data || []).forEach(function (a) { if (a.tipo === 'sinonimo') obj.sinonimos.push({ palavra: a.chave, equivale: a.valor }); else { var p = String(a.valor).split('|'); obj.vinculos.push({ pergunta: a.texto || a.chave, alvo: { tipo: p[0], titulo: p.slice(1).join('|') } }); } });
+                (r[1].data || []).forEach(function (q) { obj.perguntasPendentes.push({ texto: q.texto, semResposta: q.n_sem, naoAjudou: q.n_nao }); });
+                baixarJSON(host.ownerDocument || d, 'robo-melhorias-' + new Date().toISOString().slice(0, 10) + '.json', obj);
+                msgS('Arquivo exportado. Para o robô ler sem banco, salve-o como robo-melhorias.json na raiz do site.'); return true;
+            });
+        }
+        arq.addEventListener('change', function () {
+            var f = arq.files && arq.files[0]; arq.value = ''; if (!f) return; if (f.size > 1000000) { msgS('Arquivo grande demais (máximo 1 MB).', true); return; }
+            var fr = new FileReader(); fr.onerror = function () { msgS('Não consegui ler o arquivo.', true); };
+            fr.onload = function () {
+                var j; try { j = JSON.parse(String(fr.result)); } catch (e) { msgS('Esse arquivo não é um JSON válido.', true); return; }
+                var m = normalizarMelhorias(j), total = m.sin.length + m.vinc.length; if (!total) { msgS('O arquivo não tem sinônimos nem respostas cadastradas para importar.', true); return; }
+                msgS('Importando ' + total + ' ajuste(s)…'); var ok = 0, falhas = 0, fila = [];
+                m.sin.forEach(function (s) { fila.push(function () { return rpc('robo_ajuste_salvar', { p_tipo: 'sinonimo', p_chave: s.a, p_valor: s.b }); }); });
+                m.vinc.forEach(function (v) { fila.push(function () { return rpc('robo_ajuste_salvar', { p_tipo: 'vinculo', p_chave: v.chave, p_valor: v.tipo + '|' + v.titulo, p_texto: v.texto }); }); });
+                (function passo(i) { if (i >= fila.length) { aplicarMelhorias(m); carregar('Importação concluída: ' + ok + ' salvo(s)' + (falhas ? ', ' + falhas + ' com erro (confira o SQL 53 e a sua permissão)' : '') + '. Já valendo no robô.', !!falhas && !ok); return; } fila[i]().then(function (r) { if (r.error) falhas++; else ok++; passo(i + 1); }); })(0);
+            };
+            fr.readAsText(f);
+        });
+        carregar();
+    }
+
+    /* =====================================================================
+       IA NO PENSAMENTO (Groq, openai/gpt-oss-120b) — sempre pela função de servidor "robo-ia"
+       • Este arquivo NUNCA tem a chave da IA. O navegador manda só: a pergunta curta, até 4 trechos públicos do
+         portal (os mesmos que o robô lê na tela) e as 2 últimas trocas da conversa.
+       • Nunca vão para a IA: senhas, anotações, históricos de reserva, perfil, BP, nome, e-mail, dados de passageiros.
+       • A resposta é mostrada só como TEXTO (nunca HTML) e sempre marcada como "gerada por IA".
+       • Limites daqui (minuto, dia, intervalo, uma chamada por vez, cache) só poupam chamadas; os limites reais,
+         o bloqueio e o desligamento geral ficam no servidor e no banco (SQL 53).
+       ===================================================================== */
+    var IA = { janela: [], ultima: 0, bloqueioAte: 0, bloqMsg: 'iaBloqueada', emVoo: false, hist: [], cache: {} };
+    function iaLimiteLocal() {
+        var t = Date.now();
+        if (IA.emVoo) return { ok: false, motivo: 'voo' };
+        if (IA.bloqueioAte > t) return { ok: false, motivo: 'bloq' };
+        if (!P.ia || P.ia.d !== hoje()) P.ia = { d: hoje(), n: 0 };
+        if (P.ia.n >= CFG.IA_LIMITE_DIA) return { ok: false, motivo: 'dia' };
+        IA.janela = IA.janela.filter(function (x) { return t - x < 60000; });
+        if (IA.janela.length >= CFG.IA_LIMITE_MIN) return { ok: false, motivo: 'min', s: Math.max(1, Math.ceil((60000 - (t - IA.janela[0])) / 1000)) };
+        if (t - IA.ultima < CFG.IA_INTERVALO_MS) return { ok: false, motivo: 'min', s: Math.max(1, Math.ceil((CFG.IA_INTERVALO_MS - (t - IA.ultima)) / 1000)) };
+        return { ok: true };
+    }
+    function limpaTxt(t, n) { return String(t || '').replace(/[\u0000-\u001f\u007f<>]/g, ' ').replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, '[e-mail]').replace(/\s+/g, ' ').trim().slice(0, n); }
+    /* o contexto é só o que o portal já mostra na tela (cartões, scripts, telefones do diretório, Fluxos e o guia) */
+    function iaMontarCtx(hits) {
+        var vistos = {}, out = [];
+        (hits || []).forEach(function (h) {
+            var e = h && h.e; if (!e || out.length >= CFG.IA_MAX_CTX) return;
+            var k = e.tipo + '|' + e.titulo; if (vistos[k]) return; vistos[k] = 1;
+            var tx = e.texto || '';
+            if (e.tipo === 'telefone' && e.nums && e.nums.length) tx += ' Telefones: ' + e.nums.join(' / ');
+            if (e.tipo === 'fluxo' && e.fl) tx = 'Assunto: ' + (e.fl.assunto || '') + '. Contato: ' + (e.fl.contato || '') + '. Para quem: ' + (e.fl.para || '') + '. ' + (e.fl.fluxo || '') + ' ' + tx;
+            out.push({ t: String(e.tipo).slice(0, 12), a: e.tab ? String(ABAS[e.tab] || '') : '', n: limpaTxt(e.titulo, 120), x: limpaTxt(tx, 450) });
+        });
+        return out;
+    }
+    async function iaChamar(bruto, hits) {
+        var cfg = window.PORTAL_CONFIG || {}, c = banco(), tok = '';
+        try { var ses = await c.auth.getSession(); tok = (ses && ses.data && ses.data.session && ses.data.session.access_token) || ''; } catch (e) { tok = ''; }
+        if (!tok || !cfg.SUPABASE_URL) return { erro: 'nao_logado' };
+        var ctrl = typeof AbortController === 'function' ? new AbortController() : null, tm = ctrl ? setTimeout(function () { ctrl.abort(); }, CFG.IA_TIMEOUT_MS) : 0;
+        try {
+            var r = await fetch(String(cfg.SUPABASE_URL).replace(/\/+$/, '') + '/functions/v1/' + CFG.IA_FUNCAO, {
+                method: 'POST', cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer',
+                headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + tok, 'apikey': cfg.SUPABASE_ANON_KEY || '' },
+                body: JSON.stringify({ q: bruto, ctx: iaMontarCtx(hits), h: IA.hist.slice(-2), aba: String(abaAtual() || '').slice(0, 20) }),
+                signal: ctrl ? ctrl.signal : undefined
+            });
+            var j = null; try { j = await r.json(); } catch (e) { j = null; }
+            if (r.ok && j && j.ok && typeof j.r === 'string' && j.r.trim()) return { texto: j.r.replace(/\*\*|__|`/g, '').trim().slice(0, CFG.IA_MAX_RESP), sb: !!j.sb };
+            return { erro: (j && typeof j.erro === 'string' && j.erro.slice(0, 30)) || ('http_' + r.status), espera: j && Number(j.espera_s) || 0 };
+        } catch (e) { return { erro: e && e.name === 'AbortError' ? 'timeout' : 'rede' }; }
+        finally { if (tm) clearTimeout(tm); }
+    }
+    async function comPensando(promessa) {
+        var ind = el('div', 'rb-m rb-m--robo'); ind.appendChild(avatar()); var dg = el('div', 'rb-t rb-dig'); dg.innerHTML = '<i></i><i></i><i></i>'; ind.appendChild(dg); msgs.appendChild(ind); msgs.scrollTop = msgs.scrollHeight;
+        try { return await promessa; } finally { ind.remove(); }
+    }
+    function mostrarRespostaIA(bruto, texto, hits, semBase) {
+        var fontes = (hits || []).map(function (h) { return h.e; }).filter(function (e) { return e && e.tipo !== 'guia'; }).slice(0, 2);
+        if (!fontes.length) fontes = (hits || []).map(function (h) { return h.e; }).filter(function (e) { return e && e.tab; }).slice(0, 1);
+        if (fontes[0]) ctx.ult = fontes[0];
+        var cx = el('div', 'rb-env-cx');
+        if (fontes.length) { cx.appendChild(el('p', 'rb-ia-fontes', 'Itens do portal usados como base:')); fontes.forEach(function (e) { cx.appendChild(caixa(e)); }); }
+        cx.appendChild(linhaFeedback(bruto, texto));
+        var bts = (semBase || PROC.test(norm(bruto))) ? [botaoSofia()] : [];
+        return dizer(texto, bts, 'Resposta gerada por IA · pode errar · confirme no portal ou no Copilot Sofia antes de agir', cx);
+    }
+    /* true = a IA respondeu (ou o pedido foi barrado) e o robô não precisa fazer mais nada; false = as regras continuam */
+    async function tentarIA(bruto, hits) {
+        if (CFG.IA_ATIVA === false || P.iaOff || !agente() || !banco()) return false;
+        var ck = chaveDe(bruto), c0 = IA.cache[ck];
+        if (c0 && Date.now() - c0.t < 1800000) { await mostrarRespostaIA(bruto, c0.texto, hits, c0.sb); return true; }
+        var lm = iaLimiteLocal();
+        if (!lm.ok) {
+            if (lm.motivo === 'voo') return false;
+            await dizer(lm.motivo === 'dia' ? falar('iaLimiteDia', { n: P.ia.n }) : lm.motivo === 'bloq' ? falar(IA.bloqMsg) : falar('iaLimiteMin', { s: lm.s || 5 }));
+            return false;
+        }
+        if (!P.iaAviso) { P.iaAviso = true; salvar(); await dizer(falar('iaAviso'), [{ t: 'Desligar a IA', f: function () { P.iaOff = true; salvar(); montarMenu(); dizer(falar('iaDesligada')); } }]); }
+        IA.emVoo = true; IA.ultima = Date.now(); IA.janela.push(IA.ultima);
+        var r; try { r = await comPensando(iaChamar(bruto, hits)); } finally { IA.emVoo = false; }
+        if (r.texto) {
+            if (!P.ia || P.ia.d !== hoje()) P.ia = { d: hoje(), n: 0 }; P.ia.n++; P.ajudas++; ganhar(2, true); salvar();
+            IA.hist.push({ p: bruto.slice(0, 200), r: r.texto.slice(0, 300) }); while (IA.hist.length > 4) IA.hist.shift();
+            var ks = Object.keys(IA.cache); if (ks.length >= 30) delete IA.cache[ks[0]]; IA.cache[ck] = { texto: r.texto, sb: r.sb, t: Date.now() };
+            if (r.sb) registrarPergunta(bruto, 'sem_resposta'); /* a IA não achou base no portal: vai para a fila dos desenvolvedores */
+            await mostrarRespostaIA(bruto, r.texto, hits, r.sb); return true;
+        }
+        var e = r.erro || '';
+        if (e === 'conteudo') { violar(); await dizer(falar('iaConteudo')); return true; }
+        if (e === 'bloqueado') { IA.bloqueioAte = Date.now() + 600000; IA.bloqMsg = 'iaBloqueada'; await dizer(falar('iaBloqueada')); return false; }
+        if (e === 'limite_global') { IA.bloqueioAte = Date.now() + 1800000; IA.bloqMsg = 'iaLimiteGlobal'; await dizer(falar('iaLimiteGlobal')); return false; }
+        if (e === 'desativada') { IA.bloqueioAte = Date.now() + 600000; IA.bloqMsg = 'iaDesligada'; await dizer(falar('iaDesligada')); return false; }
+        if (e === 'limite_dia') { P.ia = { d: hoje(), n: Math.max(P.ia ? P.ia.n : 0, CFG.IA_LIMITE_DIA) }; salvar(); await dizer(falar('iaLimiteDia', { n: P.ia.n })); return false; }
+        if (e === 'limite_min' || e === 'rapido') { await dizer(falar('iaLimiteMin', { s: Math.min(60, Math.max(3, r.espera || 10)) })); return false; }
+        if (e === 'nao_logado') { await dizer(falar('iaSemLogin')); return false; }
+        await dizer(falar('iaErro') + (ehGestor() ? '\n\n(Aviso para a equipe, código do erro: ' + String(e || 'desconhecido').replace(/[^\w.-]/g, '').slice(0, 30) + ')' : '')); return false;
+    }
+
+    /* ---------- painel flutuante: o robô também funciona dentro da janela flutuante / painel fixado das Anotações ---------- */
+    function pipDoc() { try { var w = window.documentPictureInPicture && window.documentPictureInPicture.window; return w ? w.document : null; } catch (e) { return null; } }
+    function popEl() { var x = pipDoc(); return d.getElementById('notasPop') || (x && x.getElementById('notasPop')) || null; }
+    function noPip() { var x = pipDoc(); return !!(x && painel && painel.ownerDocument === x); }
+    function simbolosEm(doc) {
+        if (doc === d || doc.getElementById('rbSimb')) return;
+        var sv = doc.createElementNS(SVGNS, 'svg'); sv.setAttribute('id', 'rbSimb'); sv.setAttribute('style', 'display:none'); sv.setAttribute('aria-hidden', 'true');
+        d.querySelectorAll('svg > symbol').forEach(function (sy) { sv.appendChild(sy.cloneNode(true)); }); doc.body.appendChild(sv);
+    }
+    function levarPara(doc) {
+        if (!painel || painel.ownerDocument === doc) return;
+        simbolosEm(doc); doc.body.appendChild(painel); painel.classList.toggle('rb-painel--pip', doc !== d);
+        if (doc !== d && doc.defaultView) doc.defaultView.addEventListener('pagehide', function voltar() { try { doc.defaultView.removeEventListener('pagehide', voltar); } catch (e) { /* ignora */ } levarPara(d); fechar(); });
+    }
+    function cliquePop() {
+        var p = popEl(), doc = p ? p.ownerDocument : d;
+        if (aberto && painel.ownerDocument === doc) return fechar();
+        if (aberto) fechar(); levarPara(doc); abrir();
+    }
+    var obsPop = null;
+    function ligarPop() {
+        var p = popEl(); if (!p) return; var doc = p.ownerDocument; if (doc !== d) simbolosEm(doc);
+        var head = p.querySelector('.notes-pop-head'); if (!head) return;
+        if (!head.querySelector('[data-rb-pop]')) {
+            var b = el('button', 'notes-pop-btn rb-pop-btn'); b.type = 'button'; b.setAttribute('data-rb-pop', '1'); b.title = 'Robô Lua'; b.setAttribute('aria-label', 'Abrir o Robô Lua'); b.appendChild(avatar());
+            b.addEventListener('click', function (e) { e.stopPropagation(); cliquePop(); });
+            var min = head.querySelector('#notasPopMin'); head.insertBefore(b, min || null);
+        }
+        if (!obsPop || obsPop.alvo !== p) {
+            if (obsPop) obsPop.o.disconnect();
+            var o = new MutationObserver(function () { if (p.classList.contains('is-min') && noPip() && aberto) fechar(); });
+            o.observe(p, { attributes: true, attributeFilter: ['class'] }); obsPop = { o: o, alvo: p };
+        }
+    }
+    function porHash() { var h = norm(decodeURIComponent((location.hash || '').replace('#', ''))); if (h === 'robo') abrir(); }
+
+    /* o login mudou: o robô troca de agente e de progresso */
+    d.addEventListener('suporteLua:auth', function () { var tinha = aberto; carregarP(); setTimeout(function () { carregarApr(true); }, 600); if (chips) montarChips(); if (msgs) msgs.textContent = ''; atualizarTopo(); if (dot) dot.hidden = !!P.intro; if (tinha) { aberto = false; abrir(); } });
+
+    window.Robo = {
+        ehDev: ehDev, abrir: abrir, fechar: fechar, avatar: avatar, ic: ic, comIcone: comIcone, falar: falar, el: el, norm: norm, nome: function (a) { return ABAS[a] || a; }, abas: ABAS, ativo: function () { return aberto; },
+        progresso: function () { carregarP(); return P; },
+        dizer: function (t, b) { return dizer(t, b); }, revisao: revisao, _teste: { buscar: buscar, varrer: varrer, fluxos: fluxos, processar: processar, HINTS: HINTS, CFG: CFG }
+    };
+    function iniciar() { montar(); porHash(); ligarPop(); setTimeout(carregarApr, 800); new MutationObserver(function () { ligarPop(); }).observe(d.body, { childList: true }); setTimeout(ligarPop, 1500); window.addEventListener('hashchange', porHash); }
+    if (d.readyState === 'loading') d.addEventListener('DOMContentLoaded', iniciar); else iniciar();
+})();
