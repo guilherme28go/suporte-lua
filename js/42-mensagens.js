@@ -33,7 +33,7 @@
         ['janela', 'Janela no centro (exige "Entendi")']
     ];
     var DESTINOS = [
-        ['todos', 'Todo mundo que estiver logado'],
+        ['todos', 'Todo mundo que abrir o portal (com ou sem login)'],
         ['agentes', 'Só quem tem o papel de agente'],
         ['bps', 'Só estes BPs…']
     ];
@@ -322,8 +322,34 @@
             proximaJanela();
         }
     }
+    var CHAVE_DISP = 'portal_msg_dispensadas';
+    function lerDisp() {
+        try {
+            var v = JSON.parse(localStorage.getItem(CHAVE_DISP) || '[]');
+            return Array.isArray(v) ? v : [];
+        } catch (e) {
+            return [];
+        }
+    }
+    function gravarDisp(id) {
+        try {
+            var v = lerDisp().filter(function (k) {
+                return k !== String(id);
+            });
+            v.push(String(id));
+            localStorage.setItem(CHAVE_DISP, JSON.stringify(v.slice(-200)));
+        } catch (e) {}
+    }
+    function publico() {
+        return !(window.suporteLuaNivel | 0);
+    }
     function fechar(id) {
+        var anon = publico();
         tirar(id);
+        if (anon) {
+            gravarDisp(id);
+            return;
+        }
         sb()
             .rpc('mensagem_dispensar', { p_id: id })
             .then(
@@ -387,20 +413,24 @@
     }
     async function buscarBase() {
         if (buscando) return;
-        if (!(window.suporteLuaNivel | 0) || !sb()) {
-            if (!(window.suporteLuaNivel | 0)) limpar();
-            return;
-        }
+        if (!sb()) return;
+        var anon = publico();
         buscando = true;
         try {
             hosts();
-            var r = await sb().rpc('mensagens_para_mim');
+            var r = await sb().rpc(anon ? 'mensagens_publicas' : 'mensagens_para_mim');
             if (r.error) return;
             var lista = r.data || [],
                 vivos = {};
+            if (anon) {
+                var disp = lerDisp();
+                lista = lista.filter(function (m) {
+                    return disp.indexOf(String(m.id)) < 0;
+                });
+            }
             if (lista.length) {
                 try {
-                    var ra = await sb().rpc('mensagens_anexos_para_mim');
+                    var ra = await sb().rpc(anon ? 'mensagens_anexos_publicas' : 'mensagens_anexos_para_mim');
                     if (!ra.error) {
                         var an = {};
                         (ra.data || []).forEach(function (x) {
@@ -451,6 +481,7 @@
     });
     setInterval(podarVencidas, 15000);
     setInterval(buscar, 60000);
+    setTimeout(buscar, 1500);
 
     var abrirEditor = null;
     async function painel(host) {
@@ -470,7 +501,7 @@
         var intro = el(
             'p',
             'ger-hint',
-            'Escreva um recado para os agentes. Ele aparece para quem estiver logado em até 1 minuto e some sozinho no fim do prazo. Quem fecha com "Entendi" não vê de novo.'
+            'Escreva um recado para os agentes. Ele aparece em até 1 minuto (para "Todo mundo", até em quem não tem conta) e some sozinho no fim do prazo. Quem fecha com "Entendi" não vê de novo.'
         );
         host.appendChild(intro);
         var topo = el('div', 'pf-topo');
@@ -555,7 +586,7 @@
                     'td',
                     null,
                     m.destino === 'todos'
-                        ? 'Todos os logados'
+                        ? 'Todos (com ou sem login)'
                         : m.destino === 'agentes'
                           ? 'Só agentes'
                           : m.bps.length + ' BP(s)'
