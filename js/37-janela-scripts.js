@@ -39,6 +39,7 @@
         ['calc', 'Calculadora', 'calculator'],
         ['cal', 'Calendário', 'calendar-days'],
         ['horas', 'Horas de saída', 'clock'],
+        ['planilha', 'Planilha das anotações', 'file-spreadsheet'],
         ['timer', 'Alarme e cronômetro', 'alarm-clock'],
         ['scripts', 'Scripts', 'message-square-text']
     ];
@@ -84,7 +85,11 @@
                 o[x[0]] = i.checked;
                 if (
                     !ABAS.some(function (y) {
-                        return o[y[0]];
+                        return (
+                            o[y[0]] &&
+                            (y[0] !== 'planilha' ||
+                                (window.PortalNotasPlanilha && window.PortalNotasPlanilha.disponivel()))
+                        );
                     })
                 ) {
                     i.checked = true;
@@ -268,8 +273,12 @@
         montarCfg();
         ABAS.forEach(function (x) {
             var b = pop.querySelector('[data-pop-view="' + x[0] + '"]');
-            if (b) b.hidden = !o[x[0]];
-            if (checks[x[0]]) checks[x[0]].checked = o[x[0]];
+            var ok = x[0] !== 'planilha' || (window.PortalNotasPlanilha && window.PortalNotasPlanilha.disponivel());
+            if (b) b.hidden = !o[x[0]] || !ok;
+            if (checks[x[0]]) {
+                checks[x[0]].checked = o[x[0]];
+                checks[x[0]].parentNode.hidden = !ok;
+            }
         });
         if (cbSo) {
             cbSo.checked = c.so;
@@ -281,6 +290,7 @@
     new MutationObserver(function () {
         if (!pane.hidden && cfg().on) desenhar();
     }).observe(pane, { attributes: true, attributeFilter: ['hidden'] });
+    document.addEventListener('notas:abasmudou', aplicar);
     document.addEventListener('suporteLua:auth', function () {
         setTimeout(aplicar, 120);
     });

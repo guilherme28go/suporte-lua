@@ -232,7 +232,10 @@
         if (rp && typeof rp === 'object') {
             pin.on = !!rp.on;
             pin.min = !!rp.min;
-            pin.view = ['dados', 'calc', 'cal', 'horas', 'timer', 'scripts'].indexOf(rp.view) >= 0 ? rp.view : 'livre';
+            pin.view =
+                ['dados', 'calc', 'cal', 'horas', 'planilha', 'timer', 'scripts'].indexOf(rp.view) >= 0
+                    ? rp.view
+                    : 'livre';
         }
     } catch (e) {}
     function salvar() {
@@ -1229,7 +1232,7 @@
                         sv.setAttribute('aria-hidden', 'true');
                         simbolos.forEach(function (sy) {
                             if (
-                                /^i-(notebook-pen|user-round|headset|minus|pin-off|copy|trash-2|chevron-up|check|x|headset|bold|italic|strikethrough|palette|wand-sparkles|calculator|calendar-days|chevron-left|chevron-right|alarm-clock|timer|clock|plus|play|bell|bell-off|eraser|message-square-text|star|search|chevron-down|file-spreadsheet)$/.test(
+                                /^i-(notebook-pen|user-round|headset|minus|pin-off|copy|trash-2|chevron-up|check|x|headset|bold|italic|strikethrough|palette|wand-sparkles|calculator|calendar-days|chevron-left|chevron-right|alarm-clock|timer|clock|plus|play|bell|bell-off|eraser|message-square-text|star|search|chevron-down|file-spreadsheet|list-checks)$/.test(
                                     sy.id
                                 )
                             )

@@ -483,10 +483,12 @@
     );
 
     var cron = window.PortalCronometro && window.PortalCronometro.card,
-        marca = null;
-    if (cron && cron.parentNode) {
-        marca = document.createComment('alarme');
-        cron.parentNode.insertBefore(marca, cron);
+        viajantes = [];
+    function viajante(view, card, pane) {
+        if (!card || !pane || !card.parentNode) return;
+        var marca = document.createComment(view);
+        card.parentNode.insertBefore(marca, card);
+        viajantes.push({ view: view, card: card, pane: pane, marca: marca });
     }
     var paneCalc = document.getElementById('pp-calc'),
         paneCal = document.getElementById('pp-cal'),
@@ -508,12 +510,17 @@
         paneHoras.appendChild(ch);
     }
 
+    viajante('timer', cron, paneTimer);
     window.PortalFerramentas = {
+        viajante: viajante,
         sync: function (view, popAberto) {
-            if (!cron || !marca || !marca.parentNode) return;
-            var quer = !!(popAberto && view === 'timer' && paneTimer);
-            if (quer && cron.parentNode !== paneTimer) paneTimer.appendChild(cron);
-            else if (!quer && cron.parentNode === paneTimer) marca.parentNode.insertBefore(cron, marca.nextSibling);
+            viajantes.forEach(function (v) {
+                if (!v.marca.parentNode) return;
+                var quer = !!(popAberto && view === v.view);
+                if (quer && v.card.parentNode !== v.pane) v.pane.appendChild(v.card);
+                else if (!quer && v.card.parentNode === v.pane)
+                    v.marca.parentNode.insertBefore(v.card, v.marca.nextSibling);
+            });
         }
     };
     if (typeof window.__reaplicarPinNotas === 'function') window.__reaplicarPinNotas();

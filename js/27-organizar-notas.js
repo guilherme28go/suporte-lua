@@ -23,9 +23,16 @@
         grade = painel.querySelector('.notes-grid'),
         atalho = painel.querySelector('.notes-atalho');
     var cartoes = {};
-    painel.querySelectorAll('[data-ft]').forEach(function (c) {
-        cartoes[c.dataset.ft] = c;
-    });
+    function atualizarCartoes() {
+        painel.querySelectorAll('[data-ft]').forEach(function (c) {
+            cartoes[c.dataset.ft] = c;
+        });
+    }
+    atualizarCartoes();
+    function disponivel(k) {
+        var c = cartoes[k];
+        return k === 'notas' || k === 'alarme' || (!!c && c.dataset.indisp !== '1');
+    }
     var cron = window.PortalCronometro && window.PortalCronometro.card;
     if (!grade) return;
 
@@ -42,6 +49,7 @@
         ['calc', 'Calculadora', 'calculator'],
         ['cal', 'Calendário', 'calendar-days'],
         ['horas', 'Horas', 'clock'],
+        ['planilha', 'Planilha', 'file-spreadsheet'],
         ['alarme', 'Alarme', 'alarm-clock']
     ];
     var aba = 'notas';
@@ -74,31 +82,47 @@
     var aviso = $(
         'p',
         'ft-vazio',
-        'O alarme está aberto na janela flutuante. Troque de aba lá (ou feche a janela) para trazê-lo de volta aqui.'
+        'Esta aba está aberta na janela flutuante. Troque de aba lá (ou feche a janela) para trazê-la de volta aqui.'
     );
     aviso.hidden = true;
-    if (cron && cron.parentNode) cron.parentNode.insertBefore(aviso, cron);
+    barra.parentNode.insertBefore(aviso, barra.nextSibling);
 
     function aqui(n) {
         return n && painel.contains(n);
     }
     function mostrar(a) {
+        atualizarCartoes();
         aba = a;
         try {
             localStorage.setItem(KEY, a);
         } catch (e) {}
+        var ef = disponivel(a) ? a : 'notas';
         ABAS.forEach(function (x) {
-            botoes[x[0]].setAttribute('aria-pressed', String(x[0] === a));
+            botoes[x[0]].hidden = !disponivel(x[0]);
+            botoes[x[0]].setAttribute('aria-pressed', String(x[0] === ef));
         });
-        if (ws) ws.hidden = a !== 'notas';
-        grade.hidden = a !== 'notas';
+        if (ws) ws.hidden = ef !== 'notas';
+        grade.hidden = ef !== 'notas';
+        var fora = false;
         Object.keys(cartoes).forEach(function (k) {
-            cartoes[k].hidden = a !== k;
+            var c = cartoes[k];
+            if (!aqui(c)) {
+                c.hidden = false;
+                if (ef === k) fora = true;
+            } else c.hidden = ef !== k || c.dataset.indisp === '1';
         });
-        if (cron) cron.hidden = aqui(cron) ? a !== 'alarme' : false;
-        aviso.hidden = !(a === 'alarme' && cron && !aqui(cron));
+        if (cron) {
+            if (!aqui(cron)) {
+                cron.hidden = false;
+                if (ef === 'alarme') fora = true;
+            } else cron.hidden = ef !== 'alarme';
+        }
+        aviso.hidden = !fora;
     }
     mostrar(aba);
+    document.addEventListener('notas:abasmudou', function () {
+        mostrar(aba);
+    });
 
     if (window.PortalFerramentas && window.PortalFerramentas.sync) {
         var orig = window.PortalFerramentas.sync;

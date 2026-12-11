@@ -2981,10 +2981,28 @@
                             ['publico', 'Qualquer pessoa (inclusive sem login)'],
                             ['agente', 'Agentes logados'],
                             ['administrador', 'Administradores e desenvolvedores'],
-                            ['desenvolvedor', 'Só desenvolvedores']
+                            ['desenvolvedor', 'Só desenvolvedores'],
+                            ['escolhidos', 'Escolher por BP ou por função']
                         ],
-                        p.papel_ver
+                        p.ver_modo === 'escolhidos' ? 'escolhidos' : p.papel_ver
                     ),
+                    fCx = [
+                        ['agente', 'Agentes', (p.ver_funcoes || []).indexOf('agente') >= 0],
+                        ['administrador', 'Administradores', (p.ver_funcoes || []).indexOf('administrador') >= 0],
+                        ['desenvolvedor', 'Desenvolvedores', (p.ver_funcoes || []).indexOf('desenvolvedor') >= 0]
+                    ].map(function (f) {
+                        var c = C.caixa(f[1], f[2]);
+                        c.k = f[0];
+                        return c;
+                    }),
+                    bpsCampo = C.campo(
+                        'BPs que podem ver (um por linha ou separados por vírgula)',
+                        (p.ver_bps || []).join('\n'),
+                        3000,
+                        '',
+                        4
+                    ),
+                    esc = el('div', 'pf-escolhidos'),
                     e = C.seletor(
                         'Quem pode EDITAR as linhas',
                         [
@@ -2996,9 +3014,28 @@
                     lm = el('p', 'bk-msg');
                 lm.hidden = true;
                 var b = el('div', 'pf-corpo');
-                [n, d, v, e].forEach(function (x) {
+                esc.appendChild(el('p', 'cr-ajuda', 'Funções que podem ver:'));
+                fCx.forEach(function (c) {
+                    esc.appendChild(c.n);
+                });
+                esc.appendChild(bpsCampo.n);
+                esc.appendChild(
+                    el(
+                        'p',
+                        'cr-ajuda',
+                        'Quem estiver marcado em uma função ou listado pelo BP vê a planilha. Administradores e desenvolvedores sempre veem.'
+                    )
+                );
+                function mostrarEsc() {
+                    esc.hidden = v.get() !== 'escolhidos';
+                }
+                v.i.addEventListener('change', mostrarEsc);
+                mostrarEsc();
+                [n, d, v].forEach(function (x) {
                     b.appendChild(x.n);
                 });
+                b.appendChild(esc);
+                b.appendChild(e.n);
                 b.appendChild(lm);
                 var ac = el('div', 'cm-acoes');
                 b.appendChild(ac);
@@ -3007,19 +3044,57 @@
                         'Salvar',
                         'check',
                         async function () {
-                            var x = await sb()
-                                .from('pf_planilhas')
-                                .update({
-                                    nome: n.get(),
-                                    descricao: d.get(),
-                                    papel_ver: v.get(),
-                                    papel_editar: e.get()
-                                })
-                                .eq('id', p.id)
-                                .select()
-                                .single();
+                            var dados = {
+                                nome: n.get(),
+                                descricao: d.get(),
+                                papel_ver: v.get(),
+                                papel_editar: e.get()
+                            };
+                            if (v.get() === 'escolhidos' || p.ver_modo === 'escolhidos') {
+                                var bps = bpsCampo
+                                    .get()
+                                    .split(/[\s,;]+/)
+                                    .filter(Boolean);
+                                var funcoes = fCx
+                                    .filter(function (c) {
+                                        return c.get();
+                                    })
+                                    .map(function (c) {
+                                        return c.k;
+                                    });
+                                if (v.get() === 'escolhidos') {
+                                    if (
+                                        bps.some(function (t) {
+                                            return !/^\d{1,12}$/.test(t);
+                                        })
+                                    ) {
+                                        lm.textContent = 'Os BPs devem ter só números.';
+                                        lm.hidden = false;
+                                        return;
+                                    }
+                                    if (!bps.length && !funcoes.length) {
+                                        lm.textContent = 'Escolha ao menos uma função ou um BP.';
+                                        lm.hidden = false;
+                                        return;
+                                    }
+                                    dados.papel_ver = 'agente';
+                                    dados.ver_modo = 'escolhidos';
+                                    dados.ver_bps = bps.filter(function (t, i) {
+                                        return bps.indexOf(t) === i;
+                                    });
+                                    dados.ver_funcoes = funcoes;
+                                } else {
+                                    dados.ver_modo = 'cargo';
+                                    dados.ver_bps = [];
+                                    dados.ver_funcoes = [];
+                                }
+                            }
+                            var x = await sb().from('pf_planilhas').update(dados).eq('id', p.id).select().single();
                             if (x.error) {
-                                lm.textContent = erro(x.error);
+                                lm.textContent =
+                                    x.error.code === '42703' || x.error.code === 'PGRST204'
+                                        ? 'Falta rodar o SQL 56 (visibilidade das planilhas) no Supabase.'
+                                        : erro(x.error);
                                 lm.hidden = false;
                                 return;
                             }
@@ -3049,6 +3124,11 @@
                                 papel_ver: p.papel_ver,
                                 papel_editar: p.papel_editar
                             };
+                        if (p.ver_modo === 'escolhidos') {
+                            nova.ver_modo = p.ver_modo;
+                            nova.ver_bps = p.ver_bps || [];
+                            nova.ver_funcoes = p.ver_funcoes || [];
+                        }
                         var x = await sb().from('pf_planilhas').insert(nova).select().single();
                         if (x.error) {
                             lm.textContent = erro(x.error);

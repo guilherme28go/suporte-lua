@@ -267,10 +267,20 @@
         if (!dentro) C.abrirModal('Salvar na planilha?', 'file-spreadsheet', corpo);
         bs.focus();
     }
-    window.PortalNotasPlanilha = { ativo: ativo, deveOferecer: deveOferecer, oferecer: oferecer, salvar: salvar };
+    window.PortalNotasPlanilha = {
+        disponivel: function () {
+            return card.dataset.indisp !== '1';
+        },
+        ativo: ativo,
+        deveOferecer: deveOferecer,
+        oferecer: oferecer,
+        salvar: salvar
+    };
 
     var card = el('section', 'notes-card ft-card pn-card');
     card.setAttribute('aria-labelledby', 'pnTit');
+    card.dataset.ft = 'planilha';
+    card.dataset.indisp = '1';
     card.hidden = true;
     var h = el('h3', 'notes-title');
     h.id = 'pnTit';
@@ -297,9 +307,11 @@
     var aviso = el('p', 'pn-aviso');
     aviso.setAttribute('role', 'status');
     card.appendChild(aviso);
-    var antes = painel.querySelector('.jp-card') || painel.querySelector('.ft-card');
+    var antes = Array.prototype.slice.call(painel.querySelectorAll('[data-ft]')).pop();
     if (antes && antes.parentNode) antes.parentNode.insertBefore(card, antes.nextSibling);
     else painel.appendChild(card);
+    if (window.PortalFerramentas && window.PortalFerramentas.viajante)
+        window.PortalFerramentas.viajante('planilha', card, document.getElementById('pp-planilha'));
 
     function opcoesFonte(sl, f) {
         function o(v, t, g) {
@@ -429,7 +441,8 @@
     });
     async function iniciar() {
         var pode = nivel() >= 2 && !!window.suporteLuaPerfil;
-        card.hidden = !pode;
+        card.dataset.indisp = pode ? '' : '1';
+        document.dispatchEvent(new CustomEvent('notas:abasmudou'));
         if (!pode) {
             document.dispatchEvent(new CustomEvent('notasplanilha:mudou'));
             return;
