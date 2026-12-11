@@ -499,3 +499,19 @@ Agente do Suporte Lua e criador do portal
 <sub>Ferramenta de apoio à operação. Não substitui os sistemas oficiais.</sub>
 
 </div>
+
+---
+
+## ⚡ Cache e consumo na Vercel (CDN requests)
+
+Para o portal não estourar o limite de requisições da Vercel:
+
+- **`vercel.json`** define o cache: `.js`/`.css` com carimbo `?v=` ficam 1 dia no navegador (sem nova requisição) e o `index.html` sempre confere a versão.
+- **Carimbo de versão:** cada `<script>`/`<link>` do `index.html` e do `html/lounge.html` termina em `?v=<hash>`. Depois de mudar QUALQUER arquivo de `js/` ou `css/`, rode antes de publicar:
+
+  ```bash
+  node scripts/versionar.js
+  ```
+
+  e envie também o `index.html` (e o `html/lounge.html`, se mudou). Se esquecer, o navegador só pega a mudança quando o cache de 1 dia vencer.
+- **Aviso de “versão nova”** (`js/43-atualizacao-auto.js`) confere só o `index.html`, no máximo a cada 5 min e a cada 15 min por aba aberta.
