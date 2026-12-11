@@ -1,6 +1,6 @@
 (function () {
     'use strict';
-    var CFG = { CONTEUDO_MS: 45000, VERSAO_MS: 300000, VOLTA_MIN_MS: 15000 };
+    var CFG = { CONTEUDO_MS: 45000, VERSAO_MS: 900000, VERSAO_MIN_MS: 300000, VOLTA_MIN_MS: 15000 };
     var ultimoConteudo = Date.now(),
         ultimaVersao = 0,
         oculto = 0,
@@ -39,42 +39,18 @@
         }
     }
 
-    function arquivos() {
-        var u = [location.pathname || '/'],
-            vistos = {};
-        [].forEach.call(document.querySelectorAll('script[src], link[rel="stylesheet"][href]'), function (n) {
-            var r = n.getAttribute('src') || n.getAttribute('href');
-            if (!r || /^(https?:)?\/\//.test(r) || vistos[r]) return;
-            vistos[r] = 1;
-            u.push(r);
-        });
-        return u;
-    }
+    /* Os arquivos .js/.css do index.html levam um carimbo ?v=... (scripts/versionar.js). Se qualquer um muda,
+       o próprio index.html muda. Por isso basta conferir UM arquivo (antes eram ~50 requisições a cada checagem). */
     async function assinatura() {
-        var l = arquivos(),
-            partes = await Promise.all(
-                l.map(function (u) {
-                    return fetch(u, { method: 'HEAD', cache: 'no-store', credentials: 'omit' }).then(
-                        function (r) {
-                            return r.ok
-                                ? (r.headers.get('etag') || r.headers.get('last-modified') || '') +
-                                      '|' +
-                                      (r.headers.get('content-length') || '')
-                                : 'x';
-                        },
-                        function () {
-                            return 'x';
-                        }
-                    );
-                })
-            );
-        if (
-            partes.every(function (p) {
-                return p === 'x' || p === '|';
-            })
-        )
+        var r;
+        try {
+            r = await fetch(location.pathname || '/', { method: 'HEAD', cache: 'no-store', credentials: 'omit' });
+        } catch (e) {
             return null;
-        return partes.join(';');
+        }
+        if (!r || !r.ok) return null;
+        var s = (r.headers.get('etag') || r.headers.get('last-modified') || '') + '|' + (r.headers.get('content-length') || '');
+        return s === '|' ? null : s;
     }
     function mostrarAviso() {
         if (aviso) return;
@@ -110,8 +86,10 @@
         aviso.appendChild(x);
         document.body.appendChild(aviso);
     }
-    async function checarVersao() {
+    async function checarVersao(forcar) {
         if (document.hidden || !online()) return;
+        /* no máximo uma checagem a cada 5 min, mesmo que a aba volte ao foco várias vezes */
+        if (forcar !== true && ultimaVersao && Date.now() - ultimaVersao < CFG.VERSAO_MIN_MS) return;
         ultimaVersao = Date.now();
         var s;
         try {
@@ -160,12 +138,14 @@
         }
     });
     setInterval(ciclo, 5000);
-    setTimeout(checarVersao, 4000);
+    setTimeout(checarVersao, 20000);
     window.PortalAtualizacaoAuto = {
         agora: function () {
             return atualizarConteudo(true);
         },
-        versao: checarVersao,
+        versao: function () {
+            return checarVersao(true);
+        },
         _cfg: CFG
     };
 })();

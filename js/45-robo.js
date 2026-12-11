@@ -5943,13 +5943,17 @@
     function carregarApr(forca) {
         if (!forca && APR.p && Date.now() - APR.t < 120000) return APR.p;
         APR.t = Date.now();
-        var arq = fetch('robo-melhorias.json', { cache: 'no-cache' })
-            .then(function (r) {
-                return r.ok ? r.json() : null;
-            })
-            .catch(function () {
-                return null;
-            });
+        /* arquivo opcional (hoje não existe no site): é pedido só 1 vez por carregamento da página, não a cada atualização */
+        if (!APR.arq || forca === 'arquivo') {
+            APR.arq = fetch('robo-melhorias.json')
+                .then(function (r) {
+                    return r.ok ? r.json() : null;
+                })
+                .catch(function () {
+                    return null;
+                });
+        }
+        var arq = APR.arq;
         APR.p = Promise.all([arq, rpc('robo_ajustes'), rpc('robo_cliques'), rpc('robo_respostas')]).then(function (r) {
             if (r[1].data) APR.vinc = {};
             if (r[3] && r[3].data) APR.resp = [];
