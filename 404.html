@@ -218,7 +218,7 @@
 
         var seg = document.getElementById('seg'), prog = document.getElementById('prog'), st = document.getElementById('status'), prox = document.getElementById('proxima'),
             btn = document.getElementById('atualizar'), timer = document.getElementById('timer'), etapas = [].slice.call(document.querySelectorAll('.etapa'));
-        var inicio = Date.now(), tentativa = 0, seguidos = 0, passo = 0, pronto = false, espera = [4, 4, 5, 6, 8, 10], contagem = null;
+        var inicio = Date.now(), tentativa = 0, seguidos = 0, passo = 0, pronto = false, espera = [6, 10, 15, 25, 40, 60], contagem = null;
         setInterval(function () { if (!pronto) seg.textContent = Math.floor((Date.now() - inicio) / 1000); }, 1000);
 
         function marcar(atual, erro) {
@@ -236,12 +236,11 @@
         function checarSite() {
             return comTempo(nova('/index.html')).then(function (r) { if (!r.ok) throw new Error('site'); return r.text(); }).then(function (t) {
                 if (t.indexOf('id="conteudo"') < 0) throw new Error('site');
-                return Promise.all(['/js/03-app.js', '/js/16-conteudo.js', '/css/style.css'].map(function (u) { return comTempo(nova(u)).then(function (r) { if (!r.ok) throw new Error('site'); }); }));
             });
         }
         function configuracao() {
             return new Promise(function (res) {
-                var sc = document.createElement('script'); sc.src = nova('/js/06-config.js'); sc.onload = function () { res(window.PORTAL_CONFIG || null); }; sc.onerror = function () { res(null); }; document.head.appendChild(sc);
+                var sc = document.createElement('script'); sc.src = '/js/06-config.js'; sc.onload = function () { res(window.PORTAL_CONFIG || null); }; sc.onerror = function () { res(null); }; document.head.appendChild(sc);
             });
         }
         function checarBanco() {
@@ -256,14 +255,14 @@
             passo = 0; marcar(0);
             checarSite().then(function () { passo = 1; marcar(1); return checarBanco(); }).then(function () {
                 seguidos++; marcar(2);
-                if (seguidos >= 2) liberar(); else setTimeout(ciclo, 1800);
+                if (seguidos >= 2) liberar(); else setTimeout(ciclo, 3000);
             }).catch(function () { falhou(); });
         }
         function falhou() {
             seguidos = 0; marcar(passo, true);
             st.textContent = 'O sistema ainda está em manutenção.';
             var s = espera[Math.min(tentativa - 1, espera.length - 1)];
-            (function tic() { prox.textContent = 'Nova verificação em ' + s + (s === 1 ? ' segundo…' : ' segundos…'); if (s-- <= 0) { ciclo(); return; } contagem = setTimeout(tic, 1000); })();
+            (function tic() { prox.textContent = 'Nova verificação em ' + s + (s === 1 ? ' segundo…' : ' segundos…'); if (s-- <= 0) { if (document.hidden) { s = 5; contagem = setTimeout(tic, 5000); return; } ciclo(); return; } contagem = setTimeout(tic, 1000); })();
         }
         function liberar() {
             pronto = true; clearTimeout(contagem); etapas.forEach(function (e) { e.classList.remove('ativa', 'erro'); e.classList.add('feita'); var d = e.querySelector('.dica'); if (d) d.remove(); });
