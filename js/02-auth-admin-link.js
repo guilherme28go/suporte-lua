@@ -6,16 +6,23 @@
         return window.suporteLuaNivel | 0;
     }
     function carregar(no) {
-        return new Promise(function (ok) {
-            var s = document.createElement('script');
-            s.src = no.getAttribute('src');
-            s.onload = function () {
-                ok(true);
-            };
-            s.onerror = function () {
-                ok(false);
-            };
-            document.body.appendChild(s);
+        function um(url) {
+            return new Promise(function (ok) {
+                var s = document.createElement('script');
+                s.src = url;
+                s.onload = function () {
+                    ok(true);
+                };
+                s.onerror = function () {
+                    s.remove();
+                    ok(false);
+                };
+                document.body.appendChild(s);
+            });
+        }
+        var local = no.getAttribute('data-local');
+        return um(no.getAttribute('src')).then(function (ok) {
+            return ok || !local ? ok : um(local);
         });
     }
     async function verificar() {
