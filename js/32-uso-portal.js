@@ -145,6 +145,7 @@
         host.appendChild(corpo);
         buscar(30).then(function (d) {
             corpo.textContent = '';
+            if (opts.depois) opts.depois(!d.erro);
             if (d.erro) {
                 corpo.appendChild(
                     el(
@@ -261,13 +262,41 @@
     if (tr) {
         var h2 = tr.querySelector('.uso-host');
         if (h2) {
-            var pintar = function () {
-                cartao(h2);
-            };
+            var painel = document.getElementById('transparencia'),
+                ok = false,
+                tent = 0,
+                ult = 0,
+                pintar = function () {
+                    ult = Date.now();
+                    cartao(h2, {
+                        depois: function (certo) {
+                            ok = certo;
+                            if (!certo && tent++ < 6)
+                                setTimeout(function () {
+                                    if (visivel()) pintar();
+                                }, 1500 * tent);
+                        }
+                    });
+                },
+                visivel = function () {
+                    return !!painel && !painel.hidden;
+                };
+            if (painel)
+                new MutationObserver(function () {
+                    if (visivel() && (!ok || Date.now() - ult > 60000)) {
+                        tent = 0;
+                        pintar();
+                    }
+                }).observe(painel, { attributes: true, attributeFilter: ['hidden'] });
+            ['portal:pronto', 'suporteLua:auth'].forEach(function (ev) {
+                document.addEventListener(ev, function () {
+                    if (!ok && visivel()) pintar();
+                });
+            });
             document.addEventListener('portal:aba', function (e) {
                 if (e && e.detail === 'transparencia') pintar();
             });
-            pintar();
+            if (visivel()) pintar();
         }
     }
     contarAcesso(0);
