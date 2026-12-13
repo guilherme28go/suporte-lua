@@ -67,25 +67,61 @@
         }).observe(r, { childList: true });
     }
 
+    var anon = null;
+    function anonimo() {
+        try {
+            var cfg = window.PORTAL_CONFIG || {},
+                lib = window.supabase;
+            if (!lib || !lib.createClient || !cfg.SUPABASE_URL || !cfg.SUPABASE_ANON_KEY) return null;
+            if (!anon)
+                anon = lib.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY, {
+                    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
+                });
+            return anon;
+        } catch (e) {
+            return null;
+        }
+    }
+    function chamar(c, dias) {
+        return Promise.resolve()
+            .then(function () {
+                return c.rpc('uso_portal', { p_dias: dias });
+            })
+            .then(
+                function (r) {
+                    return r || { error: { message: 'sem resposta' } };
+                },
+                function (e) {
+                    return { error: { message: String((e && e.message) || e || 'falha de rede') } };
+                }
+            );
+    }
+    function falha(r) {
+        var er = (r && r.error) || {},
+            msg = String(er.message || '');
+        return {
+            erro: true,
+            semFuncao: /uso_portal|function|schema cache/i.test(msg),
+            detalhe: (er.code ? er.code + ': ' : '') + msg.slice(0, 160)
+        };
+    }
     function buscar(dias) {
         if (cache && Date.now() - cacheTs < 60000) return Promise.resolve(cache);
         var c = sb();
-        if (!c) return Promise.resolve({ erro: true });
-        return Promise.resolve(c.rpc('uso_portal', { p_dias: dias || 30 })).then(
-            function (r) {
-                if (!r || r.error)
-                    return {
-                        erro: true,
-                        semFuncao: /uso_portal|function|schema cache/i.test((r && r.error && r.error.message) || '')
-                    };
-                cache = { linhas: r.data || [] };
-                cacheTs = Date.now();
-                return cache;
-            },
-            function () {
-                return { erro: true };
-            }
-        );
+        if (!c) return Promise.resolve({ erro: true, detalhe: 'sem conexão com o banco' });
+        function ok(r) {
+            cache = { linhas: r.data || [] };
+            cacheTs = Date.now();
+            return cache;
+        }
+        return chamar(c, dias || 30).then(function (r) {
+            if (!r.error) return ok(r);
+            var a = anonimo();
+            if (!a || a === c) return falha(r);
+            return chamar(a, dias || 30).then(function (r2) {
+                return r2.error ? falha(r) : ok(r2);
+            });
+        });
     }
     function el(tag, cls, txt) {
         var n = document.createElement(tag);
@@ -119,6 +155,7 @@
                             : 'Não foi possível carregar os números de uso agora.'
                     )
                 );
+                if (d.detalhe && !d.semFuncao) corpo.appendChild(el('p', 'uso-msg', 'Detalhe técnico: ' + d.detalhe));
                 return;
             }
             var por = { acesso: {}, sabre: {}, atestado: {}, robo: {}, robo_sofia: {}, robo_util: {}, robo_inutil: {} };
