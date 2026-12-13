@@ -1488,8 +1488,11 @@ function normalizarFormatoCompacto(txt){
     .replace(/^([AX])L[ \t]+([A-Z0-9]{6,}\/[^\n]*)$/gm, (m0, a, r) => `${a}5H  H-RESERVA VINCULADA (SPLIT) ${a === 'A' ? 'ADICIONADA' : 'REMOVIDA'}: ${r.trim()}`);
   txt = txt.replace(/^(?:[Aa]{1,2})?4S([ \t]+SSR\b)/gm, 'A4S$1');   /* início da linha cortado na colagem ("4S SSR…", "aA4S SSR…") */
   /* SSR OTHS /DOCRMK: texto livre quebrado em duas linhas; vira SSR DOCRMK normal */
+  /* SSR OTHS sem cia/status ("SSR OTHS  /BONUS LATAM PASS SEAT…"): completa para o formato padrão */
+  txt = txt.replace(/^([AXM]4S[ \t]+SSR[ \t]+OTHS)[ \t]+(\/[A-Z])/gm, '$1 LA NN1 $2');
   txt = txt.replace(/^([AXM]4S[ \t]+SSR[ \t]+OTHS[ \t]+\/DOCRMK[^\n]*)\n([A-Z][A-Z ]*)$/gm, '$1 $2').replace(/^([AXM]4S[ \t]+)SSR[ \t]+OTHS[ \t]+\/DOCRMK[ \t]+/gm, '$1SSR DOCRMK LA HK1 ');
-  txt = txt.replace(/^API TRAVELER [^\n]*\n?/gm, '');   /* dados API do passageiro (sem relevância) */
+  txt = txt.replace(/^API[ \t]+TRAVELER\b[^\n]*\n?/gm, '');
+  txt = txt.replace(/^[ \t]*NO[ \t]+HIST(?:ORY|ORIA)?[ \t]*$\n?/gim, '');   /* aviso do Sabre: reserva sem histórico (só tela do itinerário) */   /* dados API do passageiro (sem relevância) */
   /* remarks colados da tela de histórico/remarks (HS-, REG-, FOP-, PRTONTKT-, ITINERARY-, com ou sem numeração "1. ") */
   txt = txt.replace(/^[ \t]*\d{1,3}\.[ \t]*(?=(?:HS-|REG-|FOP-|PRTONTKT-|ITINERARY-|H-|TBM\*|EBIZ-ORDER|XXAUTH)\S*)/gm, '')
     .replace(/^FOP-(TBM\*[^\n]*)$/gm, 'A5F  -$1')
@@ -2048,11 +2051,11 @@ function analisar(){
       ev = mk('cat-ticket', svgTicket(), 'Bilhete anulado (VOID)', `Ticket virtual (TV) ${m[2]}`, 'VOID', 'b-warn',
         [{l:'Ticket virtual (TV)', v:m[2]},{l:'Observação', v:'O VOID cria um ticket virtual (TV) que anula o bilhete emitido. Confira se o itinerário voltou ao anterior.'}], l, {kind:'void', tv:m[2], sig:'', data:''});
     }
-    else if(/^X7\s+TAW\/?\s*$/.test(l)){
+    else if(/^X7\s+TA[WX]\/?\s*$/.test(l)){
       ev = mk('cat-ticket', svgTicket(), 'Prazo de emissão (TAW) removido', 'Prazo removido (data não informada)', 'Removido', 'b-gray',
         [{l:'Observação', v:'TAW = prazo para emitir o bilhete (time limit). Sai quando a reserva é emitida.'}], l, {kind:'emissao', add:false, data:'', sig:''});
     }
-    else if((m = l.match(/^X7\s+TAW\/?(\d{2}[A-Z]{3})\/(\d{2})(\d{2})/))){
+    else if((m = l.match(/^X7\s+TA[WX]\/?(\d{2}[A-Z]{3})\/(\d{2})(\d{2})/))){
       ev = mk('cat-ticket', svgTicket(), 'Prazo de emissão (TAW) removido', `Prazo era ${m[1]} às ${m[2]}:${m[3]}`, 'Removido', 'b-gray',
         [{l:'Prazo removido', v:`${m[1]} às ${m[2]}:${m[3]}`},{l:'Observação', v:'TAW = prazo para emitir o bilhete (time limit). Sai quando a reserva é emitida.'}], l, {kind:'emissao', add:false, data:'', sig:''});
     }
@@ -2473,6 +2476,28 @@ function analisarFatos(cron, paxs){
   itens.push({o:55, fn:() => {
     const pend = f.assentos.filter(x => x.ax && x.ax.st === 'HD').map(x => x.ax);
     if(pend.length) f.indicios.push({cls:'alert-yellow', ico:svgWarn, t:'Assento pago aguardando pagamento (HD)', d:`${pend.map(a => `${a.seat || 'assento'} ${a.voo} ${a.data}${a.prazo ? ' (pagar até ' + a.prazo + ')' : ''}`).join(' · ')}.  Sem pagamento o Calidris cancela automaticamente.`});
+  }});
+  itens.push({o:56, fn:() => {
+    /* Voo já realizado com status HK = o passageiro embarcou. O assento da tela é o do embarque. */
+    const hoje = new Date(), h0 = Date.UTC(hoje.getFullYear(), hoje.getMonth(), hoje.getDate());
+    const dataVoo = ddmmm => { const m = String(ddmmm).match(/^(\d{2})([A-Z]{3})$/); if(!m || MESES_SB[m[2]] === undefined) return 0; const t = Date.UTC(hoje.getFullYear(), MESES_SB[m[2]], +m[1]); return t > h0 + 200 * 864e5 ? Date.UTC(hoje.getFullYear() - 1, MESES_SB[m[2]], +m[1]) : t; };   /* só conta como passado até ~120 dias atrás: depois disso a data (sem ano) fica ambígua */
+    const voados = f.itin.filter(x => !x.removido && x.telaAtual && /^(HK|KK|RR|TK|KL)/.test(x.st || '') && (t => t && t < h0 && h0 - t <= 120 * 864e5)(dataVoo(x.data)));
+    if(!voados.length) return;
+    const nomeP = n => { try { return transPax(n); } catch(e) { return n; } };
+    const linhas = voados.map(x => {
+      const ss = f.assentos.filter(a => a.voo === x.voo && a.data === x.data && a.atual);
+      const trecho = x.trecho ? ` ${x.trecho.slice(0, 3)}→${x.trecho.slice(3, 6)}` : '';
+      if(!ss.length) return `${x.voo} ${x.data}${trecho}`;
+      return `${x.voo} ${x.data}${trecho}: ` + ss.map(a => `${nomeP(a.pax)} no assento ${a.atual}`).join(' · ');
+    });
+    const dif = [];
+    voados.forEach(x => f.assentos.filter(a => a.voo === x.voo && a.data === x.data && a.atual).forEach(a => {
+      const norm = v => String(v || '').replace(/^0+(?=\d)/, '');
+      const comprados = [...axMap.values()].filter(z => !z.removido && z.voo === x.voo && z.data === x.data && z.pax === a.pax && z.seat).map(z => norm(z.seat));
+      (a.hist || []).forEach(hs => { const n = norm(hs); if(n && n !== norm(a.atual) && !comprados.includes(n)) comprados.push(n); });   /* assentos que já constaram no histórico */
+      if(comprados.length && !comprados.includes(norm(a.atual)) || comprados.some(c => c !== norm(a.atual))) dif.push(`${x.voo} ${x.data} (${nomeP(a.pax)}): no histórico consta ${[...new Set(comprados.filter(c => c !== norm(a.atual)))].join('/')}, o embarque está em ${a.atual}`);
+    }));
+    f.indicios.push({cls:'alert-blue', ico:svgInfo, t:'Voo já realizado: o passageiro embarcou', d:`Segmentos com a data já passada e status HK indicam que o passageiro embarcou, e o assento mostrado é o do embarque. ${linhas.join(' | ')}. Serve para confirmar o itinerário embarcado (declaração de embarque) e para conferir o assento: se o assento do embarque for diferente do comprado, a LATAM reembolsa como "assento não respeitado".${dif.length ? ' Atenção, assento diferente do que consta no histórico: ' + dif.join(' · ') + '.' : ''}`});
   }});
   itens.sort((x, y) => x.o - y.o).forEach(i => i.fn());
   /* módulos podem acrescentar indícios ou mexer nos fatos (f.indicios, f.itin, f.assentos…) */
