@@ -119,8 +119,18 @@
     function reduz() {
         return window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
     }
+    var ULTIMAS = typeof WeakMap === 'function' ? new WeakMap() : null;
     function sorteia(l) {
-        return l[Math.floor(Math.random() * l.length)];
+        if (!l || l.length < 2 || !ULTIMAS) return l && l[Math.floor(Math.random() * l.length)];
+        var h = ULTIMAS.get(l) || [],
+            c = [];
+        for (var i = 0; i < l.length; i++) if (h.indexOf(i) < 0) c.push(i);
+        if (!c.length) c = [h[0] === undefined ? 0 : (h[h.length - 1] + 1) % l.length];
+        var k = c[Math.floor(Math.random() * c.length)];
+        h.push(k);
+        while (h.length > Math.max(1, Math.floor(l.length / 2))) h.shift();
+        ULTIMAS.set(l, h);
+        return l[k];
     }
     function saudacao() {
         var h = new Date().getHours();
@@ -2521,7 +2531,7 @@
         });
     }
     function dizerFora() {
-        return dizer(MSG_FORA[Math.floor(Math.random() * MSG_FORA.length)]);
+        return dizer(sorteia(MSG_FORA));
     }
 
     async function processar(texto, interno) {
@@ -4401,6 +4411,131 @@
         c.appendChild(lista);
         return c;
     }
+
+    async function criarComIA(assunto, exemplos) {
+        if (CFG.IA_ATIVA === false || P.iaOff || !agente() || !banco()) return { erro: 'sem_ia' };
+        if (ofensivo(assunto)) return { erro: 'ofensivo' };
+        var lm = iaLimiteLocal();
+        if (!lm.ok) return { erro: 'limite' };
+        IA.emVoo = true;
+        IA.ultima = Date.now();
+        IA.janela.push(IA.ultima);
+        var r;
+        try {
+            r = await comPensando(
+                iaChamarMelhorar(assunto, '', {
+                    modo: 'criar',
+                    assunto: String(assunto)
+                        .replace(/[\u0000-\u0008\u000b-\u001f\u007f<>]/g, ' ')
+                        .slice(0, 600),
+                    exemplos: exemplos || []
+                })
+            );
+        } finally {
+            IA.emVoo = false;
+        }
+        if (!r.texto) return r;
+        var t = r.texto.replace(/^["“]|["”]$/g, '').trim();
+        if (/^ERRO_/.test(t) || t.length < 40 || ofensivo(t)) return { erro: ofensivo(t) ? 'ofensivo' : 'vazio' };
+        if (t.indexOf('{PAX}') < 0) t = 'Olá, {PAX}!\n\n' + t;
+        if (t.indexOf('{AGENTE}') < 0) t += '\n\n{AGENTE}';
+        if (!P.ia || P.ia.d !== hoje()) P.ia = { d: hoje(), n: 0 };
+        P.ia.n++;
+        P.ajudas++;
+        ganhar(2, true);
+        salvar();
+        return { texto: t.slice(0, 3000) };
+    }
+
+    function msgErroIA(ia) {
+        var e = (ia && ia.erro) || '';
+        return e === 'sem_ia' || e === 'nao_logado'
+            ? 'A IA está desligada ou você não está logado. Entre na sua conta e tente de novo.'
+            : e === 'limite' || e === 'limite_min'
+              ? 'Atingi o limite de uso da IA por agora. Aguarde um pouco' +
+                (ia.espera ? ' (cerca de ' + Math.max(1, Math.ceil(ia.espera / 60)) + ' min)' : '') +
+                ' e peça de novo.'
+              : e === 'limite_dia' || e === 'limite_global'
+                ? 'O limite de uso da IA acabou por hoje. Tente de novo mais tarde ou amanhã.'
+                : e === 'ofensivo'
+                  ? 'A situação descrita tem ofensas, então não escrevi o script. Descreva de forma respeitosa.'
+                  : e === 'fora_escopo'
+                    ? 'Isso não parece um atendimento ao cliente da companhia, então não escrevi o script.'
+                    : 'Não consegui falar com a IA agora. Tente de novo em instantes.';
+    }
+
+    function assuntoDoPedido(bruto) {
+        var m =
+            /\bscripts?\b\s*(?:[:\-–]\s*|(?:de|do|da|dos|das|para|pra|pro|sobre|quando|com|em|que)\s+)(.{4,600})$/i.exec(
+                String(bruto).replace(/\s+/g, ' ').trim()
+            );
+        if (!m) return '';
+        return m[1].replace(/^[\s"“‘']+|[\s"”’'.]+$/g, '').trim();
+    }
+
+    async function acaoScriptIA(assunto, modeloFallback) {
+        var exemplos = [];
+        try {
+            buscar(assunto, analisar(assunto))
+                .filter(function (h) {
+                    return h.e.tipo === 'script' && h.s >= 0.35;
+                })
+                .slice(0, 2)
+                .forEach(function (h) {
+                    exemplos.push({ t: h.e.titulo, x: textoScript(h.e).slice(0, 700) });
+                });
+        } catch (e) {
+            exemplos = [];
+        }
+        var ia = await criarComIA(assunto, exemplos);
+        if (!ia.texto && ia.erro === 'vazio') ia = await criarComIA(assunto, exemplos);
+        if (!ia.texto) {
+            if (modeloFallback && ia.erro !== 'ofensivo' && ia.erro !== 'fora_escopo')
+                return dizer(
+                    'A IA não respondeu agora, mas tenho este modelo pronto para "' +
+                        modeloFallback.t +
+                        '". Confira e crie em Meus scripts:',
+                    null,
+                    null,
+                    boxModelo(modeloFallback)
+                );
+            return dizer('Não criei o script: ' + msgErroIA(ia));
+        }
+        var tit =
+            assunto
+                .replace(/\{[^}]*\}|[^A-Za-zÀ-ÿ0-9 ]/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .split(' ')
+                .slice(0, 5)
+                .join(' ') || 'Script novo';
+        tit = tit[0].toUpperCase() + tit.slice(1);
+        return dizer(
+            'Escrevi este script para o seu atendimento. Confira, ajuste os trechos entre [colchetes] e, se gostar, coloco em Meus scripts:',
+            [
+                {
+                    i: 'refresh-cw',
+                    t: 'Outra versão',
+                    f: function () {
+                        acaoScriptIA(assunto, modeloFallback);
+                    }
+                }
+            ],
+            'Gerado por IA · pode errar · confira antes de usar',
+            caixaAcao({
+                icone: 'sparkles',
+                titulo: tit,
+                sub: 'Criado por IA · {AGENTE} e {PAX} são trocados pelo portal',
+                previa: ia.texto,
+                nota: 'Versão escrita por IA: confira prazos, regras e valores. Complete os trechos entre [colchetes] antes de enviar.',
+                ok: 'Criar em Meus scripts',
+                fn: async function () {
+                    return criarScript(tit, ia.texto);
+                }
+            })
+        );
+    }
+
     function acaoScript(bruto, q) {
         if (
             /\b(ideias?|sugestoes?|sugira|sugerir|exemplos?|modelos?|que scripts)\b/.test(q) &&
@@ -4414,7 +4549,9 @@
                 ideiasScripts()
             );
         if (
-            !/\b(cri(ar|e)|faca|fazer|monte|montar|gere|gerar|adicion\w+|novo|nova)\b/.test(q) ||
+            !/\b(cri(ar|e)|faca|fazer|monte|montar|gere|gerar|formul\w+|elabor\w+|escrev\w+|redij\w+|prepar\w+|adicion\w+|novo|nova|preciso|quero)\b/.test(
+                q
+            ) ||
             !/\bscripts?\b/.test(q) ||
             /\b(oficial|oficiais)\b/.test(q)
         )
@@ -4438,7 +4575,9 @@
                     }
                 });
         }
-        var m = acharModelo(q);
+        var m = acharModelo(q),
+            assunto = assuntoDoPedido(bruto);
+        if (assunto.length >= 8 && agente() && CFG.IA_ATIVA !== false && !P.iaOff) return acaoScriptIA(assunto, m);
         if (m)
             return dizer(
                 'Tenho este modelo pronto para "' +
@@ -4842,7 +4981,7 @@
     }
 
     var MARCAS = /\{[^}\n]*\}|\[[^\]\n]*\]|https?:\/\/\S+|\b0800[\d ]*|\d[\d .\-()\/:h]*\d/g;
-    async function iaChamarMelhorar(orig, titulo) {
+    async function iaChamarMelhorar(orig, titulo, extra) {
         var cfg = window.PORTAL_CONFIG || {},
             c = banco(),
             tok = '';
@@ -4872,12 +5011,17 @@
                         Authorization: 'Bearer ' + tok,
                         apikey: cfg.SUPABASE_ANON_KEY || ''
                     },
-                    body: JSON.stringify({
-                        texto: String(orig)
-                            .replace(/[\u0000-\u0008\u000b-\u001f\u007f<>]/g, ' ')
-                            .slice(0, 3000),
-                        titulo: limpaTxt(titulo, 80)
-                    }),
+                    body: JSON.stringify(
+                        Object.assign(
+                            {
+                                texto: String(orig)
+                                    .replace(/[\u0000-\u0008\u000b-\u001f\u007f<>]/g, ' ')
+                                    .slice(0, 3000),
+                                titulo: limpaTxt(titulo, 80)
+                            },
+                            extra || {}
+                        )
+                    ),
                     signal: ctrl ? ctrl.signal : undefined
                 }
             );
