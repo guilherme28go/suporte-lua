@@ -1,0 +1,60 @@
+.pass-result-botoes {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.btn-ouvir .btn-ouvir-icon {
+    display: inline-flex;
+}
+.btn-ouvir.is-tocando {
+    border-color: var(--red-400);
+    color: var(--red-600);
+}
+.nato-play {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: 30px;
+    height: 30px;
+    margin-top: 2px;
+    padding: 0;
+    border: 1.5px solid var(--indigo-100);
+    border-radius: 50%;
+    background: #fff;
+    color: var(--indigo-700);
+    cursor: pointer;
+    transition:
+        background 0.2s,
+        color 0.2s,
+        border-color 0.2s;
+}
+.nato-play:hover,
+.nato-play:focus-visible {
+    background: var(--indigo-700);
+    border-color: var(--indigo-700);
+    color: #fff;
+}
+.nato-item .nato-play {
+    margin: 0 0 0 auto;
+}
+.nato-chip.is-tocando,
+.nato-item.is-tocando {
+    border-color: var(--red-400);
+    box-shadow: 0 0 0 3px rgba(232, 17, 75, 0.18);
+}
+.nato-item.is-tocando {
+    background: #fff;
+}
+.nato-chip.is-tocando .nato-play,
+.nato-item.is-tocando .nato-play {
+    background: var(--red-600);
+    border-color: var(--red-600);
+    color: #fff;
+}
+@media (max-width: 520px) {
+    .nato-play {
+        width: 28px;
+        height: 28px;
+    }
+}
