@@ -107,7 +107,7 @@
     }
     function buscar(dias) {
         if (cache && Date.now() - cacheTs < 60000) return Promise.resolve(cache);
-        var c = sb();
+        var c = sb() || anonimo();
         if (!c) return Promise.resolve({ erro: true, detalhe: 'sem conexão com o banco' });
         function ok(r) {
             cache = { linhas: r.data || [] };
