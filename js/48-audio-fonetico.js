@@ -249,6 +249,7 @@
             if (b) b.remove();
             chip.appendChild(criarBotaoLetra(letra, chip));
         });
+        agendarHist();
         var tem = reserva().length > 0,
             t = document.getElementById('btnOuvirFonetico');
         if (t) t.disabled = !tem;
@@ -288,10 +289,137 @@
         grupo.appendChild(cab);
     }
 
+    var CHAVE_HIST = 'portal_fonetico_historico',
+        MAX_HIST = 5,
+        VALIDADE = 24 * 3600 * 1000,
+        timerHist = null,
+        listaHist = null;
+
+    function lerHist() {
+        try {
+            var v = JSON.parse(localStorage.getItem(CHAVE_HIST) || '[]'),
+                agora = Date.now();
+            return (Array.isArray(v) ? v : [])
+                .filter(function (x) {
+                    return x && /^[A-Z0-9]{6}$/.test(x.c) && agora - x.t < VALIDADE;
+                })
+                .slice(0, MAX_HIST);
+        } catch (e) {
+            return [];
+        }
+    }
+    function gravarHist(v) {
+        try {
+            if (v.length) localStorage.setItem(CHAVE_HIST, JSON.stringify(v));
+            else localStorage.removeItem(CHAVE_HIST);
+        } catch (e) {}
+    }
+    function codigoAtual() {
+        var c = '';
+        for (var i = 1; i <= 6; i++) {
+            var b = document.getElementById('loc' + i),
+                v = b ? String(b.value || '').toUpperCase() : '';
+            if (!/^[A-Z0-9]$/.test(v)) return '';
+            c += v;
+        }
+        return c;
+    }
+    function registrarHist() {
+        var c = codigoAtual();
+        if (!c) return;
+        var h = lerHist();
+        if (h[0] && h[0].c === c) return;
+        h = h.filter(function (x) {
+            return x.c !== c;
+        });
+        h.unshift({ c: c, t: Date.now() });
+        gravarHist(h.slice(0, MAX_HIST));
+        desenharHist();
+    }
+    function hora(t) {
+        var d = new Date(t);
+        return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+    }
+    function carregarHist(c) {
+        if (typeof setLoc !== 'function' || typeof renderFonetico !== 'function') return;
+        parar();
+        for (var i = 0; i < 6; i++) setLoc(i + 1, c.charAt(i));
+        renderFonetico();
+        if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    }
+    function desenharHist() {
+        if (!listaHist) return;
+        var h = lerHist();
+        listaHist.hidden = !h.length;
+        var ul = listaHist.querySelector('.fon-hist-lista');
+        ul.textContent = '';
+        h.forEach(function (x) {
+            var li = document.createElement('li'),
+                b = document.createElement('button'),
+                cod = document.createElement('span'),
+                hr = document.createElement('small');
+            b.type = 'button';
+            b.className = 'fon-hist-item';
+            b.setAttribute('aria-label', 'Carregar a reserva ' + x.c.split('').join(' ') + ' das ' + hora(x.t));
+            cod.className = 'fon-hist-cod';
+            cod.textContent = x.c;
+            hr.textContent = hora(x.t);
+            b.appendChild(cod);
+            b.appendChild(hr);
+            b.addEventListener('click', function () {
+                carregarHist(x.c);
+            });
+            li.appendChild(b);
+            ul.appendChild(li);
+        });
+    }
+    function montarHist() {
+        var res = document.querySelector('.pass-result');
+        if (!res || !res.parentNode || document.getElementById('foneticoHistorico')) return;
+        listaHist = document.createElement('section');
+        listaHist.id = 'foneticoHistorico';
+        listaHist.className = 'fon-hist';
+        listaHist.hidden = true;
+        listaHist.setAttribute('aria-label', 'Últimas reservas');
+        var cab = document.createElement('div'),
+            tit = document.createElement('h4'),
+            lim = document.createElement('button'),
+            ul = document.createElement('ul');
+        cab.className = 'fon-hist-cab';
+        tit.textContent = 'Últimas reservas';
+        lim.type = 'button';
+        lim.className = 'fon-hist-limpar';
+        lim.textContent = 'Limpar histórico';
+        lim.addEventListener('click', function () {
+            gravarHist([]);
+            desenharHist();
+        });
+        ul.className = 'fon-hist-lista';
+        cab.appendChild(tit);
+        cab.appendChild(lim);
+        var nota = document.createElement('p');
+        nota.className = 'fon-hist-nota';
+        nota.textContent = 'Guardado só neste aparelho, por até 24 horas. Toque para carregar de novo.';
+        listaHist.appendChild(cab);
+        listaHist.appendChild(ul);
+        listaHist.appendChild(nota);
+        res.parentNode.insertBefore(listaHist, res.nextSibling);
+        desenharHist();
+    }
+    var ultCod = '';
+    function agendarHist() {
+        var c = codigoAtual();
+        if (c === ultCod) return;
+        ultCod = c;
+        clearTimeout(timerHist);
+        if (c) timerHist = setTimeout(registrarHist, 1200);
+    }
+
     function iniciar() {
         var res = document.getElementById('resultadoFonetico');
         if (!res || !document.getElementById('loc1')) return;
         montarOuvir();
+        montarHist();
         montarGrade();
         atualizarChips();
         new MutationObserver(atualizarChips).observe(res, {
@@ -322,6 +450,8 @@
                 var pos = ini;
                 for (var j = 0; j < txt.length && pos <= 6; j++, pos++) setLoc(pos, txt.charAt(j));
                 renderFonetico();
+                ultCod = codigoAtual();
+                registrarHist();
                 var prox = document.getElementById('loc' + Math.min(pos, 6));
                 if (pos > 6) {
                     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
