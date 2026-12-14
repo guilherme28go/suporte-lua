@@ -250,6 +250,7 @@
             chip.appendChild(criarBotaoLetra(letra, chip));
         });
         agendarHist();
+        verificarTrava();
         var tem = reserva().length > 0,
             t = document.getElementById('btnOuvirFonetico');
         if (t) t.disabled = !tem;
@@ -415,11 +416,91 @@
         if (c) timerHist = setTimeout(registrarHist, 1200);
     }
 
+    var TRAVA_MS = 60000,
+        travado = false,
+        fimTrava = 0,
+        timerTrava = null,
+        ultTrava = '',
+        avisoTrava = null;
+
+    function boxes() {
+        var l = [];
+        for (var i = 1; i <= 6; i++) {
+            var b = document.getElementById('loc' + i);
+            if (b) l.push(b);
+        }
+        return l;
+    }
+    function textoTrava() {
+        var seg = Math.max(0, Math.ceil((fimTrava - Date.now()) / 1000));
+        return 'Reserva bloqueada por mais ' + seg + ' s, para ninguém trocar uma letra sem querer.';
+    }
+    function destravar() {
+        clearInterval(timerTrava);
+        timerTrava = null;
+        travado = false;
+        boxes().forEach(function (b) {
+            b.readOnly = false;
+            b.classList.remove('loc-travada');
+        });
+        if (avisoTrava) avisoTrava.hidden = true;
+    }
+    function travar() {
+        var c = codigoAtual();
+        if (!c) return;
+        ultTrava = c;
+        travado = true;
+        fimTrava = Date.now() + TRAVA_MS;
+        boxes().forEach(function (b) {
+            b.readOnly = true;
+            b.classList.add('loc-travada');
+        });
+        if (document.activeElement && /^loc[1-6]$/.test(document.activeElement.id)) document.activeElement.blur();
+        if (avisoTrava) {
+            avisoTrava.hidden = false;
+            avisoTrava.querySelector('.fon-trava-txt').textContent = textoTrava();
+        }
+        clearInterval(timerTrava);
+        timerTrava = setInterval(function () {
+            if (Date.now() >= fimTrava) return destravar();
+            if (avisoTrava) avisoTrava.querySelector('.fon-trava-txt').textContent = textoTrava();
+        }, 1000);
+    }
+    function verificarTrava() {
+        var c = codigoAtual();
+        if (!c) {
+            ultTrava = '';
+            if (travado) destravar();
+            return;
+        }
+        if (!travado && c !== ultTrava) travar();
+    }
+    function montarTrava() {
+        var res = document.querySelector('.pass-result');
+        if (!res || !res.parentNode || document.getElementById('foneticoTrava')) return;
+        avisoTrava = document.createElement('div');
+        avisoTrava.id = 'foneticoTrava';
+        avisoTrava.className = 'fon-trava';
+        avisoTrava.hidden = true;
+        avisoTrava.setAttribute('role', 'status');
+        var t = document.createElement('span'),
+            b = document.createElement('button');
+        t.className = 'fon-trava-txt';
+        b.type = 'button';
+        b.className = 'fon-trava-btn';
+        b.textContent = 'Desbloquear';
+        b.addEventListener('click', destravar);
+        avisoTrava.appendChild(t);
+        avisoTrava.appendChild(b);
+        res.parentNode.insertBefore(avisoTrava, res);
+    }
+
     function iniciar() {
         var res = document.getElementById('resultadoFonetico');
         if (!res || !document.getElementById('loc1')) return;
         montarOuvir();
         montarHist();
+        montarTrava();
         montarGrade();
         atualizarChips();
         new MutationObserver(atualizarChips).observe(res, {
@@ -437,6 +518,11 @@
                 var alvo = ev.target,
                     m = alvo && alvo.id ? /^loc([1-6])$/.exec(alvo.id) : null;
                 if (!m) return;
+                if (travado) {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    return;
+                }
                 var clip = ev.clipboardData || window.clipboardData,
                     txt = ((clip && clip.getData('text')) || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
                 if (txt.length < 2 || typeof setLoc !== 'function' || typeof renderFonetico !== 'function') return;
@@ -457,6 +543,25 @@
                     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
                 } else if (prox) prox.focus();
                 setTimeout(tocarReserva, 80);
+            },
+            true
+        );
+        document.addEventListener(
+            'keydown',
+            function (ev) {
+                if (!travado || !ev.target || !/^loc[1-6]$/.test(ev.target.id || '')) return;
+                if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+                if (ev.key.length === 1 || ev.key === 'Backspace' || ev.key === 'Delete') {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                }
+            },
+            true
+        );
+        document.addEventListener(
+            'click',
+            function (ev) {
+                if (ev.target && ev.target.closest && ev.target.closest('#btnLimpar')) destravar();
             },
             true
         );
