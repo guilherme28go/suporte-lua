@@ -58,3 +58,73 @@
         height: 28px;
     }
 }
+.fon-hist {
+    margin-top: 14px;
+    padding: 12px 14px;
+    border: 1.5px solid var(--indigo-100);
+    border-radius: 14px;
+    background: #fff;
+}
+.fon-hist-cab {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.fon-hist-cab h4 {
+    margin: 0;
+    font-size: 0.95rem;
+}
+.fon-hist-limpar {
+    border: 0;
+    background: none;
+    color: var(--red-600);
+    font: inherit;
+    font-size: 0.85rem;
+    font-weight: 600;
+    cursor: pointer;
+    padding: 6px 4px;
+}
+.fon-hist-lista {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 10px 0 6px;
+    padding: 0;
+    list-style: none;
+}
+.fon-hist-item {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1px;
+    min-width: 92px;
+    padding: 8px 12px;
+    border: 1.5px solid var(--indigo-100);
+    border-radius: 12px;
+    background: var(--indigo-50);
+    color: var(--indigo-700);
+    cursor: pointer;
+}
+.fon-hist-item:hover,
+.fon-hist-item:focus-visible {
+    border-color: var(--indigo-700);
+}
+.fon-hist-cod {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-weight: 700;
+    font-size: 1.05rem;
+    letter-spacing: 0.12em;
+}
+.fon-hist-item small {
+    color: var(--ink-500, #6b7280);
+    font-size: 0.72rem;
+}
+.fon-hist-nota {
+    margin: 0;
+    font-size: 0.75rem;
+    color: var(--ink-500, #6b7280);
+}
+.fon-hist[hidden] {
+    display: none;
+}
