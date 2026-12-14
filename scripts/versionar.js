@@ -7,7 +7,9 @@ const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const CDN = 'https://suporte-lua.guilhermejesussantos28.workers.dev/';
 const usarCdn = !process.argv.includes('--local');
 const raiz = path.join(__dirname, '..');
-const hash = f => crypto.createHash('sha1').update(fs.readFileSync(f)).digest('hex').slice(0, 8);
+/* Aumente SAL para forçar todos os navegadores a baixar tudo de novo (ex.: depois de um deploy feito na ordem errada) */
+const SAL = '2';
+const hash = f => crypto.createHash('sha1').update(fs.readFileSync(f)).update(SAL).digest('hex').slice(0, 8);
 function local(u) { return u.startsWith(CDN) ? u.slice(CDN.length) : u; }
 function remoto(u) { return /^(?:[a-z]+:)?\/\//i.test(u) || u.startsWith('data:'); }
 let total = 0, mudou = 0;
