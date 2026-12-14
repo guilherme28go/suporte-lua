@@ -303,16 +303,33 @@
         });
         var grade = document.getElementById('natoGrid');
         if (grade) new MutationObserver(montarGrade).observe(grade, { childList: true });
-        for (var i = 1; i <= 6; i++) {
-            var box = document.getElementById('loc' + i);
-            if (!box) continue;
-            box.addEventListener('paste', function (ev) {
+        document.addEventListener(
+            'paste',
+            function (ev) {
+                var alvo = ev.target,
+                    m = alvo && alvo.id ? /^loc([1-6])$/.exec(alvo.id) : null;
+                if (!m) return;
                 var clip = ev.clipboardData || window.clipboardData,
-                    txt = ((clip && clip.getData('text')) || '').replace(/[^A-Za-z0-9]/g, '');
-                if (txt.length < 2) return;
+                    txt = ((clip && clip.getData('text')) || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+                if (txt.length < 2 || typeof setLoc !== 'function' || typeof renderFonetico !== 'function') return;
+                ev.preventDefault();
+                ev.stopPropagation();
+                var ini = Number(m[1]);
+                if (ini - 1 + txt.length > 6) {
+                    ini = 1;
+                    for (var k = 1; k <= 6; k++) setLoc(k, '');
+                }
+                var pos = ini;
+                for (var j = 0; j < txt.length && pos <= 6; j++, pos++) setLoc(pos, txt.charAt(j));
+                renderFonetico();
+                var prox = document.getElementById('loc' + Math.min(pos, 6));
+                if (pos > 6) {
+                    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+                } else if (prox) prox.focus();
                 setTimeout(tocarReserva, 80);
-            });
-        }
+            },
+            true
+        );
         document.addEventListener('visibilitychange', function () {
             if (document.hidden) parar();
         });
