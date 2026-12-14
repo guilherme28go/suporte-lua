@@ -128,3 +128,35 @@
 .fon-hist[hidden] {
     display: none;
 }
+.fon-trava {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin: 0 0 10px;
+    padding: 9px 12px;
+    border: 1.5px solid var(--indigo-100);
+    border-radius: 12px;
+    background: var(--indigo-50);
+    color: var(--indigo-700);
+    font-size: 0.85rem;
+}
+.fon-trava[hidden] {
+    display: none;
+}
+.fon-trava-btn {
+    flex: none;
+    padding: 6px 12px;
+    border: 1.5px solid var(--indigo-700);
+    border-radius: 999px;
+    background: #fff;
+    color: var(--indigo-700);
+    font: inherit;
+    font-size: 0.8rem;
+    font-weight: 700;
+    cursor: pointer;
+}
+.loc-box.loc-travada {
+    background: var(--indigo-50);
+    cursor: not-allowed;
+}
