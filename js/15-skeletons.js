@@ -436,7 +436,7 @@
                 boot.liberado = true;
                 liberar();
             }
-        }, 10000);
+        }, 25000);
     }
 
     window.PortalSkeleton = {
