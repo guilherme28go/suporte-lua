@@ -18,7 +18,147 @@
     <link rel="stylesheet" href="https://suporte-lua.guilhermejesussantos28.workers.dev/css/audio-fonetico.css?v=01627ada" onerror="this.onerror=null;this.href='css/audio-fonetico.css?v=01627ada'">
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.2" defer></script>
     <style id="bootCss">html.sk-boot{overflow:hidden}html.sk-boot body>*:not(#bootSk){visibility:hidden}</style>
-    <script>(function(){var d=document.documentElement;d.classList.add('sk-boot');setTimeout(function(){d.classList.remove('sk-boot');var b=document.getElementById('bootSk');if(b&&b.parentNode)b.parentNode.removeChild(b);},15000);})();</script>
+    <script>
+    (function () {
+        'use strict';
+        /* ===== Ajustes do carregamento (mexa só nestes números; tempos em milissegundos) ===== */
+        var CFG = {
+            ATRASO_NORMAL: 300, /* espera antes de carregar numa visita comum */
+            ATRASO_RECARGA: 1500, /* espera na 1ª visita ou quando a pessoa recarrega a página */
+            ATRASO_INSISTENTE: 3000, /* espera a mais quando recarrega várias vezes seguidas */
+            JANELA: 30000, /* período em que as cargas da página são contadas */
+            LIM_INSISTENTE: 3, /* a partir de quantas cargas nesse período aumenta a espera */
+            LIM_BLOQUEIO: 5, /* a partir de quantas cargas nesse período bloqueia por um tempo */
+            BLOQUEIO: 15000, /* duração do bloqueio */
+            PARALELO: 4, /* arquivos baixados adiantados ao mesmo tempo */
+            TENTATIVAS: 4 /* quantas vezes tenta baixar cada arquivo antes de desistir */
+        };
+        var W = window, D = document, H = D.documentElement, agora = Date.now(), LS = null;
+        H.classList.add('sk-boot');
+        try { LS = W.localStorage; LS.setItem('sl:t', '1'); LS.removeItem('sl:t'); } catch (e) { LS = null; }
+        function ler(k, p) { try { var v = LS && LS.getItem(k); return v ? JSON.parse(v) : p; } catch (e) { return p; } }
+        function gravar(k, v) { try { if (LS) LS.setItem(k, JSON.stringify(v)); } catch (e) {} }
+    
+        /* 1) Quantas vezes a página foi aberta/recarregada há pouco? */
+        var tipo = '';
+        try { var n0 = performance.getEntriesByType('navigation')[0]; tipo = n0 ? n0.type : ''; } catch (e) {}
+        var primeira = !ler('sl:visto', 0), ate = +ler('sl:bloqueio', 0) || 0, cargas = [];
+        gravar('sl:visto', 1);
+        if (ate > agora + CFG.BLOQUEIO) ate = 0;
+        if (ate <= agora) {
+            cargas = (ler('sl:cargas', []) || []).filter(function (t) { return t > agora - CFG.JANELA && t <= agora; });
+            cargas.push(agora);
+            if (cargas.length >= CFG.LIM_BLOQUEIO) { ate = agora + CFG.BLOQUEIO; cargas = []; gravar('sl:bloqueio', ate); }
+            gravar('sl:cargas', cargas);
+        }
+        var atraso = primeira || tipo === 'reload' ? CFG.ATRASO_RECARGA : CFG.ATRASO_NORMAL;
+        if (cargas.length >= CFG.LIM_INSISTENTE) atraso += CFG.ATRASO_INSISTENTE;
+        var alvo = Math.max(ate, agora) + atraso;
+    
+        /* 2) Se recarregou demais: tela de espera com contagem, e nada é baixado até acabar */
+        if (ate > agora) {
+            var ov = D.createElement('div');
+            ov.setAttribute('role', 'alert');
+            ov.style.cssText = 'position:fixed;inset:0;z-index:2147483647;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;background:#0F004D;color:#fff;font:600 16px/1.4 system-ui,sans-serif';
+            var t1 = D.createElement('div'), t2 = D.createElement('div'), t3 = D.createElement('div'), bar = D.createElement('div'), fill = D.createElement('div');
+            t1.style.cssText = 'font-size:22px;font-weight:800';
+            t1.textContent = 'Calma, já estamos carregando';
+            t2.style.cssText = 'max-width:340px;font-weight:500;opacity:.85';
+            t2.textContent = 'A página foi atualizada várias vezes seguidas. Aguarde alguns segundos para o portal não travar.';
+            bar.style.cssText = 'width:min(260px,70vw);height:8px;border-radius:8px;background:rgba(255,255,255,.2);overflow:hidden';
+            fill.style.cssText = 'height:100%;width:0;background:#E8114B;transition:width .25s linear';
+            bar.appendChild(fill);
+            [t1, t2, bar, t3].forEach(function (n) { ov.appendChild(n); });
+            H.appendChild(ov);
+            var total = ate - agora;
+            var rel = setInterval(function () {
+                var r = ate - Date.now();
+                if (r <= 0) { clearInterval(rel); if (ov.parentNode) ov.parentNode.removeChild(ov); return; }
+                t3.textContent = 'Continuando em ' + Math.ceil(r / 1000) + 's';
+                fill.style.width = Math.min(100, Math.round(((total - r) / total) * 100)) + '%';
+            }, 250);
+            t3.textContent = 'Continuando em ' + Math.ceil(total / 1000) + 's';
+        }
+    
+        /* 3) Rede de segurança: se algo travar, a tela de carregamento sai mesmo assim */
+        function liberar() {
+            H.classList.remove('sk-boot');
+            var b = D.getElementById('bootSk');
+            if (b && b.parentNode) b.parentNode.removeChild(b);
+        }
+        setTimeout(liberar, alvo - agora + 40000);
+    
+        /* 4) Carrega os arquivos do portal em fila: poucos por vez, na ordem certa, com nova tentativa se falhar */
+        var iniciou = false, dcl = D.readyState !== 'loading';
+        function tentarIniciar() {
+            if (iniciou || !dcl || Date.now() < alvo) return;
+            iniciou = true;
+            iniciar();
+        }
+        if (!dcl) D.addEventListener('DOMContentLoaded', function () { dcl = true; tentarIniciar(); });
+        setTimeout(tentarIniciar, Math.max(0, alvo - Date.now()));
+    
+        function iniciar() {
+            var itens = [].slice.call(D.querySelectorAll('script[type="text/plain"][data-boot]')).map(function (n) {
+                return { cdn: n.getAttribute('src'), loc: n.getAttribute('data-local') };
+            });
+            var filaLoad = [], origAdd = W.addEventListener, pre = 0, voo = 0, links = [], falhas = 0;
+            if (D.readyState === 'complete')
+                W.addEventListener = function (t, f, o) {
+                    if (t === 'load' && typeof f === 'function') filaLoad.push(f);
+                    else origAdd.call(this, t, f, o);
+                };
+            function prebuscar() {
+                while (voo < CFG.PARALELO && pre < itens.length) {
+                    (function (u) {
+                        var l = D.createElement('link'), feito = false;
+                        function f() { if (feito) return; feito = true; voo--; prebuscar(); }
+                        l.rel = 'preload'; l.as = 'script'; l.href = u.cdn; l.onload = f; l.onerror = f;
+                        voo++; links.push(l); D.head.appendChild(l);
+                        setTimeout(f, 8000);
+                    })(itens[pre++]);
+                }
+            }
+            function um(url) {
+                return new Promise(function (ok) {
+                    var s = D.createElement('script');
+                    s.src = url;
+                    s.onload = function () { ok(true); };
+                    s.onerror = function () { s.remove(); ok(false); };
+                    D.body.appendChild(s);
+                });
+            }
+            function pausa(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+            function mais(u, n) { return n ? u + (u.indexOf('?') > -1 ? '&' : '?') + 'r=' + n : u; }
+            async function tentar(it) {
+                for (var n = 0; n < CFG.TENTATIVAS; n++) {
+                    var base = n < 2 ? it.cdn : it.loc || it.cdn;
+                    if (await um(mais(base, n))) return true;
+                    await pausa(500 * (n + 1));
+                }
+                return false;
+            }
+            function aviso() {
+                var b = D.createElement('div'), tx = D.createElement('span'), bt = D.createElement('button');
+                b.setAttribute('role', 'alert');
+                b.style.cssText = 'position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:2147483000;display:flex;align-items:center;gap:10px;max-width:calc(100vw - 24px);padding:10px 12px 10px 14px;border-radius:12px;background:#0F004D;color:#fff;font:600 13px/1.3 system-ui,sans-serif;box-shadow:0 8px 28px rgba(0,0,0,.3)';
+                tx.textContent = 'Alguns arquivos não carregaram direito.';
+                bt.textContent = 'Tentar de novo';
+                bt.style.cssText = 'border:0;border-radius:8px;padding:7px 12px;font:700 13px system-ui,sans-serif;cursor:pointer;background:#E8114B;color:#fff';
+                bt.onclick = function () { location.reload(); };
+                b.appendChild(tx); b.appendChild(bt); H.appendChild(b);
+            }
+            prebuscar();
+            (async function () {
+                for (var i = 0; i < itens.length; i++) if (!(await tentar(itens[i]))) falhas++;
+                W.addEventListener = origAdd;
+                links.forEach(function (l) { if (l.parentNode) l.parentNode.removeChild(l); });
+                filaLoad.forEach(function (f) { setTimeout(function () { try { f.call(W, new Event('load')); } catch (e) {} }, 0); });
+                if (falhas) aviso();
+            })();
+        }
+    })();
+    </script>
 </head>
 <body>
     <div id="bootSk" class="boot-sk" role="status" aria-live="polite" aria-label="Carregando o portal">
@@ -1378,52 +1518,52 @@ const cron = todosComData ? blocos.slice().sort((a,b) =&gt; a.ts - b.ts) : bloco
             <div data-pop-pane="cfg" id="pp-cfg" hidden></div>
         </div>
     </aside>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/01-icones.js?v=84f767bc" onerror="document.write('<script src=\'js/01-icones.js?v=84f767bc\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/02-auth-admin-link.js?v=883c0f98" onerror="document.write('<script src=\'js/02-auth-admin-link.js?v=883c0f98\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/03-app.js?v=c4cea8e3" onerror="document.write('<script src=\'js/03-app.js?v=c4cea8e3\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/04-dialogos.js?v=69e5978c" onerror="document.write('<script src=\'js/04-dialogos.js?v=69e5978c\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/05-modais.js?v=d26370c8" onerror="document.write('<script src=\'js/05-modais.js?v=d26370c8\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/06-config.js?v=7a9c3e65" onerror="document.write('<script src=\'js/06-config.js?v=7a9c3e65\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/07-auth-gerencia.js?v=bfbd37f1" onerror="document.write('<script src=\'js/07-auth-gerencia.js?v=bfbd37f1\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/08-prefs-usuario.js?v=743d8301" onerror="document.write('<script src=\'js/08-prefs-usuario.js?v=743d8301\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/09-texto-chat.js?v=02a5a8fe" onerror="document.write('<script src=\'js/09-texto-chat.js?v=02a5a8fe\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/10-notas.js?v=73a519cb" onerror="document.write('<script src=\'js/10-notas.js?v=73a519cb\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/11-confirmacao-voo.js?v=6c6ecf5a" onerror="document.write('<script src=\'js/11-confirmacao-voo.js?v=6c6ecf5a\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/12-aviso-manutencao.js?v=0b0ce438" onerror="document.write('<script src=\'js/12-aviso-manutencao.js?v=0b0ce438\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/13-compartilhar.js?v=301e2e3c" onerror="document.write('<script src=\'js/13-compartilhar.js?v=301e2e3c\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/14-transparencia-destaque.js?v=f9353bf7" onerror="document.write('<script src=\'js/14-transparencia-destaque.js?v=f9353bf7\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/15-skeletons.js?v=c8adb418" onerror="document.write('<script src=\'js/15-skeletons.js?v=c8adb418\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/16-conteudo.js?v=57010dd7" onerror="document.write('<script src=\'js/16-conteudo.js?v=57010dd7\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/17-portais.js?v=0c065946" onerror="document.write('<script src=\'js/17-portais.js?v=0c065946\'><\/script>')"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/01-icones.js?v=84f767bc" data-local="js/01-icones.js?v=84f767bc"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/02-auth-admin-link.js?v=883c0f98" data-local="js/02-auth-admin-link.js?v=883c0f98"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/03-app.js?v=c4cea8e3" data-local="js/03-app.js?v=c4cea8e3"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/04-dialogos.js?v=69e5978c" data-local="js/04-dialogos.js?v=69e5978c"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/05-modais.js?v=d26370c8" data-local="js/05-modais.js?v=d26370c8"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/06-config.js?v=7a9c3e65" data-local="js/06-config.js?v=7a9c3e65"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/07-auth-gerencia.js?v=bfbd37f1" data-local="js/07-auth-gerencia.js?v=bfbd37f1"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/08-prefs-usuario.js?v=743d8301" data-local="js/08-prefs-usuario.js?v=743d8301"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/09-texto-chat.js?v=02a5a8fe" data-local="js/09-texto-chat.js?v=02a5a8fe"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/10-notas.js?v=73a519cb" data-local="js/10-notas.js?v=73a519cb"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/11-confirmacao-voo.js?v=6c6ecf5a" data-local="js/11-confirmacao-voo.js?v=6c6ecf5a"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/12-aviso-manutencao.js?v=0b0ce438" data-local="js/12-aviso-manutencao.js?v=0b0ce438"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/13-compartilhar.js?v=301e2e3c" data-local="js/13-compartilhar.js?v=301e2e3c"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/14-transparencia-destaque.js?v=f9353bf7" data-local="js/14-transparencia-destaque.js?v=f9353bf7"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/15-skeletons.js?v=fa057bce" data-local="js/15-skeletons.js?v=fa057bce"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/16-conteudo.js?v=57010dd7" data-local="js/16-conteudo.js?v=57010dd7"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/17-portais.js?v=0c065946" data-local="js/17-portais.js?v=0c065946"></script>
 <script type="text/plain" data-nivel="3" src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/18-desenvolvedor.js?v=2ca8581e" data-local="js/18-desenvolvedor.js?v=2ca8581e"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/19-sabre-regras.js?v=7012c297" onerror="document.write('<script src=\'js/19-sabre-regras.js?v=7012c297\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/20-formularios.js?v=b69badd0" onerror="document.write('<script src=\'js/20-formularios.js?v=b69badd0\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/21-graficos.js?v=829dbeff" onerror="document.write('<script src=\'js/21-graficos.js?v=829dbeff\'><\/script>')"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/19-sabre-regras.js?v=7012c297" data-local="js/19-sabre-regras.js?v=7012c297"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/20-formularios.js?v=b69badd0" data-local="js/20-formularios.js?v=b69badd0"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/21-graficos.js?v=829dbeff" data-local="js/21-graficos.js?v=829dbeff"></script>
 <script type="text/plain" data-nivel="2" src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/22-formularios-admin.js?v=0789abe5" data-local="js/22-formularios-admin.js?v=0789abe5"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/23-transparencia.js?v=88a3dc31" onerror="document.write('<script src=\'js/23-transparencia.js?v=88a3dc31\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/24-editor-rico.js?v=8edfefb3" onerror="document.write('<script src=\'js/24-editor-rico.js?v=8edfefb3\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/25-cronometro.js?v=9bd117d9" onerror="document.write('<script src=\'js/25-cronometro.js?v=9bd117d9\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/26-ferramentas-notas.js?v=bf9b0bcd" onerror="document.write('<script src=\'js/26-ferramentas-notas.js?v=bf9b0bcd\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/27-organizar-notas.js?v=8320d64e" onerror="document.write('<script src=\'js/27-organizar-notas.js?v=8320d64e\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/28-atestados.js?v=de8e9164" onerror="document.write('<script src=\'js/28-atestados.js?v=de8e9164\'><\/script>')"></script>
-    <script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/29-desafio-icones.js?v=bc2f019b" onerror="document.write('<script src=\'js/29-desafio-icones.js?v=bc2f019b\'><\/script>')"></script>
-    <script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/30-desafio.js?v=83f0b3f9" onerror="document.write('<script src=\'js/30-desafio.js?v=83f0b3f9\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/31-painel-adm.js?v=883ab6e8" onerror="document.write('<script src=\'js/31-painel-adm.js?v=883ab6e8\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/32-uso-portal.js?v=c28ba943" onerror="document.write('<script src=\'js/32-uso-portal.js?v=c28ba943\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/33-visao.js?v=bf380d0e" onerror="document.write('<script src=\'js/33-visao.js?v=bf380d0e\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/34-ferramentas-chat.js?v=443ada4d" onerror="document.write('<script src=\'js/34-ferramentas-chat.js?v=443ada4d\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/35-scripts-pessoais.js?v=c38fafe0" onerror="document.write('<script src=\'js/35-scripts-pessoais.js?v=c38fafe0\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/36-login-unico.js?v=cb3ee1ff" onerror="document.write('<script src=\'js/36-login-unico.js?v=cb3ee1ff\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/37-janela-scripts.js?v=9496f48a" onerror="document.write('<script src=\'js/37-janela-scripts.js?v=9496f48a\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/38-scripts-compartilhados.js?v=42e6256b" onerror="document.write('<script src=\'js/38-scripts-compartilhados.js?v=42e6256b\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/39-planilha-notas.js?v=7d3ed5b5" onerror="document.write('<script src=\'js/39-planilha-notas.js?v=7d3ed5b5\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/40-busca-rolagem.js?v=70778814" onerror="document.write('<script src=\'js/40-busca-rolagem.js?v=70778814\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/41-dialogo-flutuante.js?v=f41b29d7" onerror="document.write('<script src=\'js/41-dialogo-flutuante.js?v=f41b29d7\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/42-mensagens.js?v=bd86fb60" onerror="document.write('<script src=\'js/42-mensagens.js?v=bd86fb60\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/43-atualizacao-auto.js?v=87709231" onerror="document.write('<script src=\'js/43-atualizacao-auto.js?v=87709231\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/44-modais-hash.js?v=65257177" onerror="document.write('<script src=\'js/44-modais-hash.js?v=65257177\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/45-robo.js?v=20e70ed2" onerror="document.write('<script src=\'js/45-robo.js?v=20e70ed2\'><\/script>')"></script>
-<script src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/48-audio-fonetico.js?v=88b64300" onerror="document.write('<script src=\'js/48-audio-fonetico.js?v=88b64300\'><\/script>')"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/23-transparencia.js?v=88a3dc31" data-local="js/23-transparencia.js?v=88a3dc31"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/24-editor-rico.js?v=8edfefb3" data-local="js/24-editor-rico.js?v=8edfefb3"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/25-cronometro.js?v=9bd117d9" data-local="js/25-cronometro.js?v=9bd117d9"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/26-ferramentas-notas.js?v=bf9b0bcd" data-local="js/26-ferramentas-notas.js?v=bf9b0bcd"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/27-organizar-notas.js?v=8320d64e" data-local="js/27-organizar-notas.js?v=8320d64e"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/28-atestados.js?v=de8e9164" data-local="js/28-atestados.js?v=de8e9164"></script>
+    <script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/29-desafio-icones.js?v=bc2f019b" data-local="js/29-desafio-icones.js?v=bc2f019b"></script>
+    <script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/30-desafio.js?v=83f0b3f9" data-local="js/30-desafio.js?v=83f0b3f9"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/31-painel-adm.js?v=883ab6e8" data-local="js/31-painel-adm.js?v=883ab6e8"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/32-uso-portal.js?v=c28ba943" data-local="js/32-uso-portal.js?v=c28ba943"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/33-visao.js?v=bf380d0e" data-local="js/33-visao.js?v=bf380d0e"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/34-ferramentas-chat.js?v=443ada4d" data-local="js/34-ferramentas-chat.js?v=443ada4d"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/35-scripts-pessoais.js?v=c38fafe0" data-local="js/35-scripts-pessoais.js?v=c38fafe0"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/36-login-unico.js?v=cb3ee1ff" data-local="js/36-login-unico.js?v=cb3ee1ff"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/37-janela-scripts.js?v=9496f48a" data-local="js/37-janela-scripts.js?v=9496f48a"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/38-scripts-compartilhados.js?v=42e6256b" data-local="js/38-scripts-compartilhados.js?v=42e6256b"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/39-planilha-notas.js?v=7d3ed5b5" data-local="js/39-planilha-notas.js?v=7d3ed5b5"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/40-busca-rolagem.js?v=70778814" data-local="js/40-busca-rolagem.js?v=70778814"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/41-dialogo-flutuante.js?v=f41b29d7" data-local="js/41-dialogo-flutuante.js?v=f41b29d7"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/42-mensagens.js?v=bd86fb60" data-local="js/42-mensagens.js?v=bd86fb60"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/43-atualizacao-auto.js?v=87709231" data-local="js/43-atualizacao-auto.js?v=87709231"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/44-modais-hash.js?v=65257177" data-local="js/44-modais-hash.js?v=65257177"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/45-robo.js?v=20e70ed2" data-local="js/45-robo.js?v=20e70ed2"></script>
+<script type="text/plain" data-boot src="https://suporte-lua.guilhermejesussantos28.workers.dev/js/48-audio-fonetico.js?v=88b64300" data-local="js/48-audio-fonetico.js?v=88b64300"></script>
 <div id="loungeOverlay" hidden role="dialog" aria-modal="true" aria-label="Lounge Elite">
         <button type="button" class="lounge-ov-fechar">Voltar ao portal</button>
         <iframe title="Lounge Elite" referrerpolicy="same-origin"></iframe>
