@@ -3157,15 +3157,22 @@ tr.cm-off {
     color: var(--muted, #6b7280);
     font-style: italic;
 }
-.nf-previa--livre::before {
-    content: "Como fica";
-    display: block;
-    margin-bottom: 4px;
-    font-size: 0.72rem;
-    font-weight: 800;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    color: var(--indigo-700);
+.nf-rico {
+    white-space: pre-wrap;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    max-height: 75vh;
+    cursor: text;
+}
+.notes-area[hidden] {
+    display: none;
+}
+.nf-rico.is-vazio::before {
+    content: attr(data-placeholder);
+    float: left;
+    height: 0;
+    color: var(--muted, #6b7280);
+    pointer-events: none;
 }
 .nf-livre + .nf-auto {
     margin-top: 18px;
