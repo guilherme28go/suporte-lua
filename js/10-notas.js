@@ -1443,12 +1443,10 @@
                 ? ta.previousElementSibling
                 : null;
         if (lab) g.appendChild(lab);
-        g.appendChild(barraFormato(ta));
+        var ed = TC.editorRico(ta);
+        g.appendChild(barraFormato(ed));
         g.appendChild(ta);
-        x.previaLivre = elx('div', 'nf-previa nf-previa--livre');
-        x.previaLivre.hidden = true;
-        x.previaLivre.setAttribute('aria-label', 'Como o texto livre vai ficar');
-        g.appendChild(x.previaLivre);
+        g.appendChild(ed);
         var acoes = pai.querySelector('.notes-actions');
         if (acoes) g.appendChild(acoes);
         x.livreGrupo = g;
@@ -1618,8 +1616,7 @@
     function atualizarAuto() {
         if (!TC) return;
         var l = layoutAtual(),
-            r = TC.modelo(modeloAtual(), camposValores()),
-            lv = TC.livre(st.livre);
+            r = TC.modelo(modeloAtual(), camposValores());
         extras.forEach(function (x) {
             if (!x.autoGrupo.hidden || l !== 'livre') {
                 x.previa.innerHTML = r.vazio ? '' : r.html;
@@ -1628,9 +1625,6 @@
                     x.previa.classList.add('is-vazia');
                 } else x.previa.classList.remove('is-vazia');
             }
-            var tem = /[*_~]\S|\{c:/.test(st.livre || '');
-            x.previaLivre.hidden = !tem;
-            if (tem) x.previaLivre.innerHTML = lv.html;
             if (x.chips && x.edGrupo && !x.edGrupo.hidden) montarChips(x);
         });
     }
