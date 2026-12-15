@@ -295,25 +295,28 @@
         ed.addEventListener('keydown', function (e) {
             if (e.key !== 'Enter' || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
             e.preventDefault();
-            if (!d.execCommand('insertLineBreak')) d.execCommand('insertHTML', false, '<br>');
+            var dc = ed.ownerDocument;
+            if (!dc.execCommand('insertLineBreak')) dc.execCommand('insertHTML', false, '<br>');
             emite();
         });
         ed.addEventListener('paste', function (e) {
             var cd = e.clipboardData || window.clipboardData;
             if (!cd) return;
             e.preventDefault();
+            var dc = ed.ownerDocument;
             cd.getData('text')
                 .replace(/\r/g, '')
                 .split('\n')
                 .forEach(function (p, i) {
-                    if (i) d.execCommand('insertLineBreak');
-                    if (p) d.execCommand('insertText', false, p);
+                    if (i) dc.execCommand('insertLineBreak');
+                    if (p) dc.execCommand('insertText', false, p);
                 });
             emite();
         });
         ed.addEventListener('blur', function () {
             setTimeout(function () {
-                if (!d.hasFocus() || d.activeElement === ed) return;
+                var dc = ed.ownerDocument;
+                if (!dc.hasFocus() || dc.activeElement === ed) return;
                 var v = desc.get.call(ta);
                 if (htmlEditor(v) !== ed.innerHTML) pinta(v);
             }, 0);

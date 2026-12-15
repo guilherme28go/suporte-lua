@@ -1210,17 +1210,28 @@
                 .requestWindow({ width: 340, height: 480 })
                 .then(function (w) {
                     pipWin = w;
-                    var estilos = '';
+                    /* copia os estilos na mesma ordem; os de outro domínio (CDN/fontes) o navegador não deixa ler, então vão como link */
                     Array.prototype.forEach.call(document.styleSheets, function (sh) {
+                        var txt = null;
                         try {
+                            txt = '';
                             Array.prototype.forEach.call(sh.cssRules, function (r) {
-                                estilos += r.cssText + '\n';
+                                txt += r.cssText + '\n';
                             });
-                        } catch (e) {}
+                        } catch (e) {
+                            txt = null;
+                        }
+                        if (txt !== null) {
+                            var tag = w.document.createElement('style');
+                            tag.textContent = txt;
+                            w.document.head.appendChild(tag);
+                        } else if (sh.href) {
+                            var lk = w.document.createElement('link');
+                            lk.rel = 'stylesheet';
+                            lk.href = sh.href;
+                            w.document.head.appendChild(lk);
+                        }
                     });
-                    var tag = w.document.createElement('style');
-                    tag.textContent = estilos;
-                    w.document.head.appendChild(tag);
                     w.document.title = 'Anotações';
                     w.document.body.style.margin = '0';
                     w.document.body.style.background = '#fff';
