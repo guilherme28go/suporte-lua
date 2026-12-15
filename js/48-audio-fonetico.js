@@ -61,6 +61,7 @@
         BASE = fonte ? fonte.replace(/js\/[^\/]*$/, '') + 'assets/audio/' : 'assets/audio/',
         LOCAL = new URL('assets/audio/', document.baseURI).href,
         cache = {},
+        quebrado = {},
         ativo = null,
         token = 0;
 
@@ -109,11 +110,34 @@
         if (letraEl) letraEl.classList.add('is-tocando');
     }
 
+    function falar(texto, lang, meu) {
+        return new Promise(function (ok) {
+            if (meu !== token || !window.speechSynthesis || typeof SpeechSynthesisUtterance !== 'function')
+                return ok(true);
+            var u = new SpeechSynthesisUtterance(texto),
+                fim = false;
+            u.lang = lang;
+            function f() {
+                if (fim) return;
+                fim = true;
+                ok(true);
+            }
+            u.onend = f;
+            u.onerror = f;
+            setTimeout(f, 2200);
+            try {
+                speechSynthesis.speak(u);
+            } catch (e) {
+                f();
+            }
+        });
+    }
+
     function tocarUm(letra, meu) {
         return new Promise(function (ok) {
             if (meu !== token) return ok(false);
-            var a = obter(letra);
-            if (!a) return ok(true);
+            var a = quebrado[letra] ? null : obter(letra);
+            if (!a) return falar(NOME[letra], 'en-US', meu).then(ok);
             var fim = false;
             function acabar(v) {
                 if (fim) return;
@@ -126,10 +150,20 @@
             function onFim() {
                 acabar(true);
             }
+            function falhou() {
+                if (fim) return;
+                fim = true;
+                quebrado[letra] = true;
+                delete cache[letra];
+                a.removeEventListener('ended', onFim);
+                a.removeEventListener('error', onErro);
+                clearTimeout(limite);
+                falar(NOME[letra], 'en-US', meu).then(ok);
+            }
             function onErro() {
                 setTimeout(function () {
-                    if (a.error) acabar(true);
-                }, 600);
+                    if (a.error) falhou();
+                }, 700);
             }
             var limite = setTimeout(function () {
                 acabar(true);
@@ -143,7 +177,9 @@
             var p = a.play();
             if (p && p.catch)
                 p.catch(function (err) {
-                    acabar(err && err.name === 'NotAllowedError' ? false : true);
+                    if (err && err.name === 'NotAllowedError') acabar(false);
+                    else if (err && err.name === 'NotSupportedError') setTimeout(falhou, 700);
+                    else acabar(true);
                 });
         });
     }
