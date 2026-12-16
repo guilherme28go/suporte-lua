@@ -2003,12 +2003,15 @@
             if (st.participa && at.querySelector('.at-res-topo')) carimbar('atestado');
         }).observe(at, { childList: true, subtree: true });
 
+    var ultimoSilencioso = 0;
     function atualizarSilencioso() {
         if (document.hidden || !st.carregado || G.leitura || !logado()) return;
+        if (Date.now() - ultimoSilencioso < 60000) return;
+        ultimoSilencioso = Date.now();
         if (st.participa && !st.premio && (SECRETO || st.concluido)) carregar(true);
         else if (ehDev()) carregarAdmin(true);
     }
-    setInterval(atualizarSilencioso, 15000);
+    setInterval(atualizarSilencioso, 300000);
     document.addEventListener('visibilitychange', atualizarSilencioso);
     window.addEventListener('focus', atualizarSilencioso);
 

@@ -1,6 +1,6 @@
 (function () {
     'use strict';
-    var CFG = { CONTEUDO_MS: 120000, VERSAO_MS: 1200000, VOLTA_MIN_MS: 60000, VERSAO_MIN_MS: 180000 };
+    var CFG = { CONTEUDO_MS: 900000, VERSAO_MS: 1200000, VOLTA_MIN_MS: 600000, VERSAO_MIN_MS: 180000 };
     var ultimoConteudo = Date.now(),
         ultimaVersao = 0,
         oculto = 0,

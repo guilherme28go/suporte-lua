@@ -404,7 +404,12 @@
             if (new Date(ativos[id].m.expira_em) <= Date.now()) tirar(id);
         });
     }
+    var ultimaBusca = 0;
+    function buscarSeVelha(ms) {
+        if (!document.hidden && Date.now() - ultimaBusca >= ms) buscar();
+    }
     async function buscar() {
+        ultimaBusca = Date.now();
         try {
             await buscarBase();
         } finally {
@@ -473,14 +478,16 @@
         setTimeout(buscar, 300);
     });
     document.addEventListener('visibilitychange', function () {
-        if (!document.hidden) buscar();
+        buscarSeVelha(120000);
     });
     document.addEventListener('keydown', function (e) {
         if (e.key === 'Escape' && janelaAtual && ativos[janelaAtual] && ativos[janelaAtual].m.dispensavel)
             fechar(janelaAtual);
     });
     setInterval(podarVencidas, 15000);
-    setInterval(buscar, 60000);
+    setInterval(function () {
+        buscarSeVelha(300000);
+    }, 60000);
     setTimeout(buscar, 1500);
 
     var abrirEditor = null;
