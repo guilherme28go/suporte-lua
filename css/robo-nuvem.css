@@ -1,0 +1,233 @@
+/* Robô Lua na nuvem: caixas personalizáveis, passo a passo e painel dos desenvolvedores */
+.rb-cx-cor {
+    border-color: var(--rb-cx-cor);
+}
+.rb-cx-cor .rb-box-ico,
+.rb-cx-cor .rb-rbox-ic {
+    background: var(--rb-cx-cor) !important;
+}
+.rb-cx-cor .rb-rbox-hd strong,
+.rb-cx-cor .rb-box-tit strong {
+    color: var(--rb-cx-cor);
+}
+.rb-cx-nota {
+    margin: 0;
+    padding: 8px 10px;
+    border-radius: 10px;
+    font-size: 0.78rem;
+    line-height: 1.4;
+    background: #f6f4ff;
+    color: #26253d;
+    border-left: 3px solid var(--rb-cx-cor, #4a2bd1);
+}
+.rb-cx-edit {
+    margin-left: auto;
+    flex: none;
+    width: 28px;
+    height: 28px;
+    display: grid;
+    place-items: center;
+    border-radius: 8px;
+    border: 1px solid #d9d2ff;
+    background: #fff;
+    color: #4a2bd1;
+    cursor: pointer;
+}
+.rb-cx-edit .ic {
+    width: 14px;
+    height: 14px;
+}
+.rb-cx-passos {
+    margin: 0;
+    padding-left: 20px;
+    display: grid;
+    gap: 6px;
+    font-size: 0.84rem;
+    line-height: 1.4;
+    color: #26253d;
+}
+.rb-cx-passos-bt {
+    list-style: none;
+    margin-left: -20px;
+}
+
+.rb-cxed {
+    display: grid;
+    gap: 10px;
+    padding: 10px;
+    margin-top: 6px;
+    border: 1px dashed #b9a8ff;
+    border-radius: 12px;
+    background: #faf9ff;
+}
+.rb-cxed-lab {
+    display: grid;
+    gap: 4px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: #4a2bd1;
+}
+.rb-cxed-in {
+    font: inherit;
+    font-size: 0.82rem;
+    padding: 8px 10px;
+    border: 1px solid #d9d2ff;
+    border-radius: 10px;
+    background: #fff;
+    color: #26253d;
+    width: 100%;
+    box-sizing: border-box;
+}
+.rb-cxed-grade {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(34px, 1fr));
+    gap: 4px;
+    max-height: 132px;
+    overflow: auto;
+    padding: 4px;
+    border: 1px solid #e8e3ff;
+    border-radius: 10px;
+    background: #fff;
+}
+.rb-cxed-ic {
+    height: 34px;
+    display: grid;
+    place-items: center;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: #f4f1ff;
+    color: #1b0088;
+    cursor: pointer;
+}
+.rb-cxed-ic .ic {
+    width: 16px;
+    height: 16px;
+}
+.rb-cxed-ic.is-on {
+    background: #1b0088;
+    color: #fff;
+    border-color: #e8114b;
+}
+.rb-cxed-linha {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+.rb-cxed-sw {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    border: 2px solid #fff;
+    box-shadow: 0 0 0 1px #d9d2ff;
+    cursor: pointer;
+}
+.rb-cxed-cor {
+    width: 38px;
+    height: 30px;
+    padding: 0;
+    border: 1px solid #d9d2ff;
+    border-radius: 8px;
+    background: #fff;
+}
+.rb-cxed-ac {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.rb-cxed-msg,
+.rb-nv-msg {
+    margin: 0;
+    font-size: 0.76rem;
+    color: #0a6b45;
+}
+.rb-cxed-msg.is-err,
+.rb-nv-msg.is-err {
+    color: #b00020;
+}
+.rb-nv-bt {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font: inherit;
+    font-size: 0.78rem;
+    font-weight: 700;
+    padding: 8px 12px;
+    border-radius: 10px;
+    border: 1.5px solid #cfc4ff;
+    background: #fff;
+    color: #1b0088;
+    cursor: pointer;
+}
+.rb-nv-bt .ic {
+    width: 14px;
+    height: 14px;
+}
+.rb-nv-bt--p {
+    background: #1b0088;
+    border-color: #1b0088;
+    color: #fff;
+}
+.rb-nv-bt--s {
+    padding: 6px 9px;
+    font-size: 0.72rem;
+}
+.rb-nv {
+    display: grid;
+    gap: 10px;
+    width: 100%;
+}
+.rb-nv-abas {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+.rb-nv-aba {
+    font: inherit;
+    font-size: 0.78rem;
+    font-weight: 700;
+    padding: 7px 12px;
+    border-radius: 999px;
+    border: 1.5px solid #cfc4ff;
+    background: #fff;
+    color: #1b0088;
+    cursor: pointer;
+}
+.rb-nv-aba.is-on {
+    background: #1b0088;
+    color: #fff;
+    border-color: #1b0088;
+}
+.rb-nv-corpo,
+.rb-nv-res {
+    display: grid;
+    gap: 8px;
+}
+.rb-nv-dica {
+    margin: 0;
+    font-size: 0.76rem;
+    line-height: 1.4;
+    color: #5b5878;
+}
+.rb-nv-lin {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    justify-content: space-between;
+    flex-wrap: wrap;
+}
+.rb-nv-lin-t {
+    flex: 1 1 140px;
+    font-size: 0.8rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.rb-nv-lin select {
+    width: auto;
+    flex: none;
+}
+.rb-nv-res h4 {
+    margin: 4px 0 0;
+    font-size: 0.8rem;
+    color: #1b0088;
+}
