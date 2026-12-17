@@ -197,6 +197,87 @@
         try {
             localStorage.setItem(chave(), JSON.stringify(P));
         } catch (e) {}
+        try {
+            if (window.RoboNuvem) window.RoboNuvem.agendar();
+        } catch (e) {}
+    }
+    /* junta o perfil salvo na conta (Supabase) com o do navegador: a conta é a fonte principal */
+    function mesclarNuvem(c) {
+        carregarP();
+        if (!c || typeof c !== 'object') return;
+        ['xp', 'ajudas', 'visitas'].forEach(function (k) {
+            if (Number(c[k]) > Number(P[k] || 0)) P[k] = Number(c[k]);
+        });
+        if (c.intro) P.intro = true;
+        ['bt', 'dicas', 'diretas', 'perg'].forEach(function (k) {
+            var o = c[k];
+            if (!o || typeof o !== 'object') return;
+            P[k] = P[k] || {};
+            Object.keys(o).forEach(function (x) {
+                var a = o[x],
+                    b = P[k][x];
+                if (typeof a === 'number') P[k][x] = Math.max(a, Number(b) || 0);
+                else if (a && typeof a === 'object') {
+                    if (!b || (Number(a.t) || 0) > (Number(b.t) || 0)) P[k][x] = a;
+                } else if (a) P[k][x] = a;
+            });
+        });
+        ['ia', 'expl', 'xpDia'].forEach(function (k) {
+            var a = c[k],
+                b = P[k];
+            if (a && typeof a === 'object') {
+                if (!b || String(a.d || '') > String(b.d || '') || (a.d === b.d && Number(a.n) > Number(b.n)))
+                    P[k] = a;
+            }
+        });
+        if (c.viol && Number(c.viol.n) > Number((P.viol || {}).n || 0)) P.viol = c.viol;
+        if (typeof c.iaOff === 'boolean') P.iaOff = c.iaOff;
+        if (c.iaAviso) P.iaAviso = true;
+        if (c.estilo) P.estilo = c.estilo;
+        if (c.dicaUlt && (!P.dicaUlt || Number(c.dicaUlt.t) > Number(P.dicaUlt.t || 0))) P.dicaUlt = c.dicaUlt;
+        try {
+            localStorage.setItem(chave(), JSON.stringify(P));
+        } catch (e) {}
+        try {
+            atualizarTopo();
+        } catch (e) {}
+    }
+    /* permissões por papel (1 agente, 2 administrador, 3 desenvolvedor); os desenvolvedores mudam no painel do robô */
+    var NIVEL_PADRAO = {
+        buscar: 1,
+        ensinar_portal: 1,
+        dica_carimbo: 1,
+        ia_perguntas: 1,
+        melhorar_texto: 1,
+        preencher_campos: 1,
+        criar_script_ia: 2,
+        enviar_ao_agente: 2,
+        planilhas: 2,
+        ver_funcoes_admin: 2,
+        ensinar_robo: 3,
+        editar_caixas: 3,
+        editar_conhecimento: 3,
+        manutencao_site: 3,
+        ver_uso_ia: 3
+    };
+    function nivelMinAcao(a) {
+        var m = null;
+        try {
+            m = window.RoboNuvem ? window.RoboNuvem.nivelMin(a) : null;
+        } catch (e) {}
+        if (m == null) m = NIVEL_PADRAO[a];
+        return m == null ? 3 : Number(m);
+    }
+    function pode(a) {
+        return (Number(window.suporteLuaNivel) || 0) >= nivelMinAcao(a);
+    }
+    function negar(a) {
+        var m = nivelMinAcao(a);
+        return dizer(
+            'Essa ação é para ' +
+                (m >= 3 ? 'desenvolvedores' : 'administradores e desenvolvedores') +
+                '. Peça a alguém com esse acesso ou use o formulário do portal.'
+        );
     }
     function nivel() {
         var i = 0;
@@ -801,6 +882,12 @@
                 .filter(Boolean);
             l.push(novo('telefone', 'telefones', t, txt(n, '.td-desc'), { el: n, nums: nums, extra: nums.join(' ') }));
         });
+        try {
+            if (window.RoboNuvem)
+                window.RoboNuvem.extras().forEach(function (x) {
+                    l.push(novo(x.tipo, x.tab, x.titulo, x.texto, x.ex));
+                });
+        } catch (e) {}
         idx = { t: Date.now(), l: l };
         return l;
     }
@@ -906,6 +993,7 @@
                 s *= cd ? 1.25 : A.def ? 1.1 : 0.7;
             }
             if (A.tipo) s *= e.tipo === A.tipo ? 1.15 : e.tipo === 'guia' ? 0.8 : 0.6;
+            if (e.portal) s *= 0.88;
             var bo = ckAtual && APR.cliq[ckAtual] && APR.cliq[ckAtual][e.tipo + '|' + e.titulo];
             if (bo >= 3 && s >= 0.15) s += Math.min(0.5, 0.08 * bo);
             if (s >= 0.3) out.push({ e: e, s: s, faltou: falt });
@@ -1182,7 +1270,9 @@
             if (!e.nums.length) nums.appendChild(el('span', 'rb-box-tag', 'Sem número cadastrado'));
             c.appendChild(nums);
         } else {
-            if (e.texto) c.appendChild(el('p', 'rb-box-tx', cortar(e.texto, e.tipo === 'guia' ? 420 : 240)));
+            var psx = e.passos && window.RoboNuvem ? window.RoboNuvem.passos(e) : null;
+            if (psx) c.appendChild(psx);
+            else if (e.texto) c.appendChild(el('p', 'rb-box-tx', cortar(e.texto, e.tipo === 'guia' ? 420 : 240)));
             if (e.link) {
                 var a = comIcone(
                     'a',
@@ -1208,7 +1298,7 @@
                     return undefined;
                 })
             );
-        if (ehGestor())
+        if (pode('enviar_ao_agente'))
             ac.appendChild(
                 bBox(
                     'rb-send',
@@ -1220,7 +1310,7 @@
                 )
             );
         if (ac.children.length) c.appendChild(ac);
-        if (ehGestor())
+        if (pode('enviar_ao_agente'))
             c.appendChild(
                 el(
                     'p',
@@ -1228,7 +1318,9 @@
                     'Enviar ao agente copia uma mensagem pronta (com o link) para você colar no chat.'
                 )
             );
-        return c;
+        return window.RoboNuvem
+            ? window.RoboNuvem.caixa(c, ['tipo:' + e.tipo], { rotulo: 'Todas as caixas de ' + (ROT[e.tipo] || e.tipo) })
+            : c;
     }
     function cortar(t, n) {
         t = String(t || '');
@@ -1713,6 +1805,13 @@
         return t;
     }
     async function dizer(texto, botoes, meta, extra) {
+        try {
+            var mm = window.RoboNuvem ? window.RoboNuvem.moldar(texto, botoes, extra) : null;
+            if (mm) {
+                texto = mm.t;
+                botoes = mm.b;
+            }
+        } catch (e) {}
         var ind = el('div', 'rb-m rb-m--robo');
         ind.appendChild(avatar());
         var dg = el('div', 'rb-t rb-dig');
@@ -1733,7 +1832,7 @@
 
     function atalhos() {
         var l = [];
-        if (ehGestor()) {
+        if (pode('enviar_ao_agente')) {
             l.push({
                 i: 'rb-send',
                 t: 'Indicar ao agente',
@@ -1751,13 +1850,29 @@
                 }
             });
         }
-        if (ehDev())
+        if (pode('ensinar_robo'))
             l.push({
                 i: 'graduation-cap',
                 t: 'Ensinar o robô',
                 ag: true,
                 f: function () {
                     processar('ensinar o robo', true);
+                }
+            });
+        if (pode('editar_caixas'))
+            l.push({
+                i: 'workflow',
+                t: 'Painel do robô',
+                f: function () {
+                    if (window.RoboNuvem) window.RoboNuvem.painel();
+                }
+            });
+        if (agente())
+            l.push({
+                i: 'smile',
+                t: 'Meu estilo',
+                f: function () {
+                    if (window.RoboNuvem) window.RoboNuvem.escolherEstilo();
                 }
             });
         CHIPS.forEach(function (c) {
@@ -1770,7 +1885,8 @@
             });
         });
         if (nivelRobo() >= 1 || agente()) {
-            l.push({
+            if (pode('preencher_campos'))
+                l.push({
                 i: 'user-round',
                 t: 'Preencher passageiro',
                 acao: true,
@@ -1778,7 +1894,8 @@
                     processar('preencher', true);
                 }
             });
-            l.push({
+            if (pode('criar_script_ia'))
+                l.push({
                 i: 'lightbulb',
                 t: 'Ideias de scripts',
                 acao: true,
@@ -1786,7 +1903,8 @@
                     processar('ideias de scripts', true);
                 }
             });
-            l.push({
+            if (pode('melhorar_texto'))
+                l.push({
                 i: 'sparkles',
                 t: 'Melhorar texto',
                 acao: true,
@@ -1795,7 +1913,7 @@
                 }
             });
         }
-        if (ehGestor()) {
+        if (pode('planilhas')) {
             l.push({
                 i: 'table-2',
                 t: 'Salvar na planilha',
@@ -1813,7 +1931,7 @@
                 }
             });
         }
-        if (ehDev())
+        if (pode('manutencao_site'))
             l.push({
                 i: 'triangle-alert',
                 t: 'Aviso de manutenção',
@@ -2044,14 +2162,42 @@
             return !est.carimbos[k];
         });
         if (!falta.length) return dizer(falar('todos'));
-        falta.sort(function (a, b) {
+        var novas = falta.filter(function (k0) {
+            return (P.dicas[k0] || 0) < 3;
+        });
+        if (!novas.length)
+            return dizer(
+                'Você já viu as 3 pistas de todos os carimbos que faltam (' +
+                    falta.length +
+                    '). Eu não repito a mesma pista: agora é fazer no portal, porque o carimbo só vale lá. Se travar, use os slides e formulários oficiais ou o Copilot Sofia.'
+            );
+        novas.sort(function (a, b) {
             return (P.dicas[a] || 0) - (P.dicas[b] || 0);
         });
-        var k = falta[0],
+        var k = novas[0],
             n = P.dicas[k] || 0;
         mostrarDica(k, n, falta.length, est.total);
     }
     function mostrarDica(k, n, faltam, total) {
+        var U = P.dicaUlt;
+        if (n > 0 && U && U.k === k && U.n === n - 1) {
+            var esp = (n >= 2 ? 30000 : 15000) - (Date.now() - U.t);
+            if (esp > 0)
+                return dizer(
+                    'Pense um pouquinho na pista anterior antes de pedir a próxima. Tente de novo em ' +
+                        Math.ceil(esp / 1000) +
+                        ' segundos.',
+                    [
+                        {
+                            t: 'Tentar de novo',
+                            uma: true,
+                            f: function () {
+                                mostrarDica(k, n, faltam, total);
+                            }
+                        }
+                    ]
+                );
+        }
         if (n >= 2 && !P.diretas[k]) {
             if (P.expl.d !== hoje()) P.expl = { d: hoje(), n: 0 };
             if (P.expl.n >= CFG.DICAS_DIRETAS_DIA)
@@ -2068,6 +2214,7 @@
             ganhar(4, true);
         }
         P.ajudas++;
+        P.dicaUlt = { k: k, n: n, t: Date.now() };
         salvar();
         var rotulo = ['Pista 1 de 3 (bem vaga)', 'Pista 2 de 3', 'Pista 3 de 3 (o passo a passo)'][Math.min(n, 2)],
             bts = [];
@@ -2574,6 +2721,15 @@
         env.disabled = true;
         uso('robo');
         try {
+            try {
+                var nrep = window.RoboNuvem ? window.RoboNuvem.perguntou(ckAtual) : 0;
+                if (nrep >= 3 && nrep % 3 === 0)
+                    await dizer(
+                        'Você já me perguntou isso ' +
+                            nrep +
+                            ' vezes hoje. Vou responder de novo, mas se não resolveu, tente outras palavras, peça o passo a passo ("como ...") ou use o Copilot Sofia para procedimentos oficiais.'
+                    );
+            } catch (e) {}
             if (BURLA.test(q) || BURLA.test(qr)) {
                 violar();
                 return await dizer(falar('burla'), [
@@ -2671,12 +2827,16 @@
                 !/(o que (e|eh|sao)|como funciona|para que serve)/.test(q)
             )
                 return await dicaCarimbo();
+            if (/\b(meu estilo|estilo do robo|mudar (o )?estilo|como voce fala|jeito de falar)\b/.test(q) && agente())
+                return window.RoboNuvem ? window.RoboNuvem.escolherEstilo() : undefined;
+            if (pode('editar_caixas') && /\b(painel do robo|permissoes do robo|personalizar (as )?caixas|editar (as )?caixas)\b/.test(q))
+                return window.RoboNuvem ? window.RoboNuvem.painel() : undefined;
             if (CAP.test(q)) return await capacidades();
             if (PERDIDO.test(q) && q.split(' ').length <= 8) return await guiaPerdido();
-            if (ehGestor() && /fun[cç][oõ]es (do )?(portal|admin)|o que (posso|devo) (divulgar|indicar)/.test(q))
+            if (pode('ver_funcoes_admin') && /fun[cç][oõ]es (do )?(portal|admin)|o que (posso|devo) (divulgar|indicar)/.test(q))
                 return await listaFuncoes();
             if (
-                ehGestor() &&
+                pode('enviar_ao_agente') &&
                 /\b(indic\w*|enviar|envie|mandar|mande|recomend\w*|divulg\w*)\b/.test(q) &&
                 /\b(agente|agentes|equipe|time|pessoal)\b|\b(indic\w*|divulg\w*|recomend\w*)\b/.test(q)
             )
@@ -2695,7 +2855,7 @@
                     'A fila para ensinar o robô fica no painel dos desenvolvedores. Se você achou uma resposta ruim, use o botão "Não ajudou" logo abaixo dela: ela vai direto para essa fila.'
                 );
             if (
-                ehDev() &&
+                pode('ensinar_robo') &&
                 /\b(revisar|revisao|ensinar (o )?robo|ensine o robo|perguntas sem resposta|fila de revisao|melhorias)\b/.test(
                     q
                 )
@@ -4733,7 +4893,7 @@
     }
     async function acaoPlanilha(bruto, q) {
         if (!/\bplanilhas?\b/.test(q)) return null;
-        if (!ehGestor())
+        if (!pode('planilhas'))
             return dizer(
                 'Planilhas são com administradores e desenvolvedores. Peça a um deles, ou use o formulário do portal.'
             );
@@ -4899,7 +5059,7 @@
                 !/\b(ligar|ativar|desligar|desativar|mostrar|ocultar|esconder|automatic\w*)\b/.test(q))
         )
             return null;
-        if (!ehDev())
+        if (!pode('manutencao_site'))
             return dizer('O aviso de manutenção é com os desenvolvedores (painel do desenvolvedor > Textos do site).');
         var C = window.PortalCore,
             modo = null,
@@ -5113,6 +5273,7 @@
     async function acaoMelhorar(bruto, q) {
         var lm = lerMelhorar(bruto);
         if (!lm) return null;
+        if (!pode('melhorar_texto')) return negar('melhorar_texto');
         if (/\b(planilha|manutencao|oficiais)\b/.test(q) && !lm.sep) return null;
         var Pf = window.PortalPrefs,
             alvo = null,
@@ -5664,6 +5825,8 @@
             if (r) return r;
         }
         if (/\bscripts?\b/.test(q)) {
+            if (!pode('criar_script_ia') && /\b(cri(ar|e)|gerar|gere|montar|monte|ideias?|sugira|sugerir)\b/.test(q))
+                return negar('criar_script_ia');
             r = acaoScript(bruto, q);
             if (r) return r;
         }
@@ -5671,6 +5834,7 @@
             return dizer(
                 'Para preencher, escreva o dado do jeito que você falaria. Exemplos:\n• nome do passageiro é Maria Silva\n• preencher passageiro Maria Silva, localizador ABC123\n• mudar o nome do passageiro no script para João\nOs campos que valem são os das suas anotações. Eu mostro tudo num box e só preencho depois do seu Confirmar.'
             );
+        if (!pode('preencher_campos') && lerPreenche(bruto)) return negar('preencher_campos');
         return acaoPreenche(bruto);
     }
 
@@ -6279,7 +6443,9 @@
             });
             b.appendChild(bt);
         }
-        return b;
+        return window.RoboNuvem
+            ? window.RoboNuvem.caixa(b, ['tipo:resposta'], { slug: r.id, rotulo: 'Todas as respostas da equipe' })
+            : b;
     }
     function mostrarResposta(r, bruto, nota) {
         ULT = { bruto: bruto, hits: [], e: null };
@@ -6407,7 +6573,7 @@
         host.textContent = '';
         var raiz = el('div', 'rb-rev');
         host.appendChild(raiz);
-        if (!ehDev()) {
+        if (!pode('ensinar_robo')) {
             raiz.appendChild(el('p', 'rb-rev-msg', 'Só desenvolvedores ensinam o robô.'));
             return;
         }
@@ -7310,7 +7476,8 @@
                     q: bruto,
                     ctx: iaMontarCtx(hits),
                     h: IA.hist.slice(-2),
-                    aba: String(abaAtual() || '').slice(0, 20)
+                    aba: String(abaAtual() || '').slice(0, 20),
+                    estilo: window.RoboNuvem ? window.RoboNuvem.estilo() : ''
                 }),
                 signal: ctrl ? ctrl.signal : undefined
             });
@@ -7620,6 +7787,16 @@
         dizer: function (t, b) {
             return dizer(t, b);
         },
+        dizerCom: function (t, b, m, x) {
+            return dizer(t, b, m, x);
+        },
+        pode: pode,
+        _p: function () {
+            carregarP();
+            return P;
+        },
+        _salvar: salvar,
+        _mesclar: mesclarNuvem,
         revisao: revisao,
         _teste: {
             corrigir: corrigir,
