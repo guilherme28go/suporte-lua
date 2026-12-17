@@ -1492,8 +1492,12 @@ function normalizarFormatoCompacto(txt){
   txt = txt.replace(/^([AXM]4S[ \t]+SSR[ \t]+OTHS)[ \t]+(\/[A-Z])/gm, '$1 LA NN1 $2');
   txt = txt.replace(/^([AXM]4S[ \t]+SSR[ \t]+OTHS[ \t]+\/DOCRMK[^\n]*)\n([A-Z][A-Z ]*)$/gm, '$1 $2').replace(/^([AXM]4S[ \t]+)SSR[ \t]+OTHS[ \t]+\/DOCRMK[ \t]+/gm, '$1SSR DOCRMK LA HK1 ');
   txt = txt.replace(/^API[ \t]+TRAVELER\b[^\n]*\n?/gm, '');
+  /* segmento OTH (serviço não aéreo, ex. marcador da agência): linha da tela é descartada; AS/XS vira remark legível */
+  txt = txt.replace(/^[ \t]*\d{1,2}[ \t]+OTH[ \t][^\n]*\n?/gm, '')
+    .replace(/^([AX])S[ \t]+OTH[ \t]+([A-Z0-9]{2})[ \t]+(\d{2}[A-Z]{3})[ \t]+[A-Z]{2}\/[A-Z]{2}\d*[ \t]+([^\n]*)$/gm, (m0, a, cia, dt, resto) => `${a}5H  H-SEGMENTO OTH (SERVICO NAO AEREO) ${a === 'A' ? 'ADICIONADO' : 'REMOVIDO'}: ${cia} ${dt} ${resto.trim()}`);
   txt = txt.replace(/^[ \t]*NO[ \t]+HIST(?:ORY|ORIA)?[ \t]*$\n?/gim, '');   /* aviso do Sabre: reserva sem histórico (só tela do itinerário) */   /* dados API do passageiro (sem relevância) */
   /* remarks colados da tela de histórico/remarks (HS-, REG-, FOP-, PRTONTKT-, ITINERARY-, com ou sem numeração "1. ") */
+  txt = txt.replace(/^[ \t]*\d{1,3}\.[ \t]*(\*{3,}[^\n]*)$/gm, 'H-$1').replace(/^[ \t]*\d{1,3}\.[ \t]*¥\*([^\n]*)$/gm, 'H-$1');   /* "5. ****EMISION…" e eco "8. ¥*NMP/…" da tela de remarks */
   txt = txt.replace(/^[ \t]*\d{1,3}\.[ \t]*(?=(?:HS-|REG-|FOP-|PRTONTKT-|ITINERARY-|H-|TBM\*|EBIZ-ORDER|XXAUTH)\S*)/gm, '')
     .replace(/^FOP-(TBM\*[^\n]*)$/gm, 'A5F  -$1')
     .replace(/^(?:HS|REG|PRTONTKT|ITINERARY)-(?![A-Z]{3}-[A-Z0-9]{2}[ \t])([^\n]*)$/gm, (m0, r) => /^[A-Z]+\/[A-Z ]+?\s(?:MR|MS|MRS|MISS|CHD|INF)\b/.test(r) ? '' : `A5H  H-${r.trim()}`);
@@ -2253,7 +2257,7 @@ function primeiroNomeIgual(a, b){
 ═══════════════════════════════════════════ */
 const ST_ANTIGO = ['WK','UN','XK','HX','WL','WN'];  /* linha SC com estes status = estado antigo, substituído pela linha nova */
 let TELA = {segs:[], seats:[]};
-const RE_TELA_SEG = /^\s*\d{1,2}\s+(?:([A-Z][A-Z0-9])\s?)?(\d{1,4})([A-Z])?\s+(\d{2}[A-Z]{3})(?:\s+[A-Z])?\s+([A-Z]{6})\s*\*?\s*([A-Z]{2})(\d+)\s+(\d{4})\s+(\d{4})/;
+const RE_TELA_SEG = /^\s*\d{1,2}\s+(?:([A-Z][A-Z0-9]|[0-9][A-Z])\s?)?(\d{1,4})([A-Z])?\s+(\d{2}[A-Z]{3})(?:\s+[A-Z])?\s+([A-Z]{6})\s*\*?\s*([A-Z]{2})(\d+)\s+(\d{4})\s+(\d{4})/;
 const RE_TELA_SEAT = /^(?:([A-Z]{2})\s?)?(\d{1,4})([A-Z])\s+(\d{2}[A-Z]{3})\s+([A-Z]{6})\s+([A-Z]{2})\s+(\d{1,3}[A-Z])\s+[A-Z]*\s*(?:P\s+)?(\d+\.\d+)\s+(\S.*)$/;
 function analisarFatos(cron, paxs){
   const f = { itin:[], assentos:[], pagamentos:[], bilhetes:[], atores:[], indicios:[], primeiro:null, ultimo:null, rota:'Não identificada' };
