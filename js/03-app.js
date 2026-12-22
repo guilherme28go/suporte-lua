@@ -945,6 +945,7 @@ const SEG_STATUS = {
   WN:{txt:"Alt. horário (necessário)",cls:'b-warn',d:"Era necessário, horário alterado."},
   XK:{txt:"Cancelar seg. OA",cls:'b-err',d:"Cancelar segmentos OA – nenhuma mensagem é gerada."},
   XM:{txt:"Cancelado: perda de conexão",cls:'b-err',d:"Cancelado devido a perda de conexão."},
+  JG:{txt:"Status JG (a confirmar)",cls:'b-blue',d:"Significado oficial ainda não confirmado. Foi visto junto do Plusgrade (SSR SSUP, classe Q→R), gravado pelo controle de partida (PD) cerca de 2h20 antes do voo, no mesmo momento em que outros voos ganham YG."},
   YG:{txt:"Embarcou em classe superior",cls:'b-blue',d:"Comprou econômica, embarcou na executiva ou primeira classe."},
   YK:{txt:"Reservado via fornecedor",cls:'b-gray',d:"Reservado via fornecedor para documentação e acompanhamento da agência. Nenhuma mensagem gerada ou ação de itinerário requerida. O espaço está HK em outro registro."},
   ZS:{txt:"Venda codeshare",cls:'b-blue',d:"Venda de voo codeshare. Mensagem de entrada."},
@@ -1491,21 +1492,40 @@ function normalizarFormatoCompacto(txt){
   /* SSR OTHS sem cia/status ("SSR OTHS  /BONUS LATAM PASS SEAT…"): completa para o formato padrão */
   txt = txt.replace(/^([AXM]4S[ \t]+SSR[ \t]+OTHS)[ \t]+(\/[A-Z])/gm, '$1 LA NN1 $2');
   txt = txt.replace(/^([AXM]4S[ \t]+SSR[ \t]+OTHS[ \t]+\/DOCRMK[^\n]*)\n([A-Z][A-Z ]*)$/gm, '$1 $2').replace(/^([AXM]4S[ \t]+)SSR[ \t]+OTHS[ \t]+\/DOCRMK[ \t]+/gm, '$1SSR DOCRMK LA HK1 ');
+  /* "Facts" copiados do Sabre em HTML (<html>1. YY <b>SSR DOCS </b>…): viram SSR/OSI; os títulos são descartados */
+  if(/^<HTML>/m.test(txt)){
+    txt = txt.replace(/^<HTML><B>(?:LA|GENERAL) FACTS[ \t]*<\/B>[ \t]*$\n?/gm, '')
+      .replace(/^<HTML>\d+\.[ \t]+([A-Z0-9]{2})[ \t]+<B>(SSR|OSI)[ \t]*([A-Z]{3,4})?[ \t]*<\/B>[ \t]*([^\n]*)$/gm, (m0, cia, tp, cod, resto) => {
+        resto = resto.replace(/<FONT[^>]*>.*$/, '').replace(/<\/?BR>/g, ' ').replace(/\s+/g, ' ').trim();
+        if(tp === 'OSI') return `A3O  OSI ${cod ? cod + ' ' : ''}${resto}`;
+        if(cod === 'DOCS') return `A4S  SSR DOCS LA HK1/${resto.replace(/[ \t]*\/HK1$/, '').trim().split(/\s+/).join('/')}`;
+        return `A4S  SSR ${cod || ''} ${/^[A-Z0-9]{2}[ \t]/.test(resto) ? '' : cia + ' '}${resto}`.replace(/ {2,}/g, ' ').replace(/^A4S SSR/, 'A4S  SSR');
+      });
+  }
+  /* REFUND RECORD (tela de reembolso do bilhete): vira um remark + assinatura do agente que reembolsou */
+  txt = txt.replace(/^REFUND RECORD[ \t]*\n((?:(?!END OF REPORT)[^\n]*\n)*)END OF REPORT[ \t]*$\n?/gm, (m0, corpo) => {
+    const g = re => (corpo.match(re) || [])[1] || '';
+    const ag = g(/AGNT:[ \t]*([A-Z0-9]+)/), tk = g(/TICKET REFUNDED:[ \t]*(\d{13})/), dt = corpo.match(/(FULL|PARTIAL) REFUND:[ \t]*(\d{2}[A-Z]{3}\d{2})\/(\d{4})/), vl = corpo.match(/AMT:[ \t]*([A-Z]{3})[ \t]+([\d.,]+)/);
+    if(!dt) return m0;
+    return `A5H  H-REEMBOLSO ${dt[1] === 'FULL' ? 'TOTAL' : 'PARCIAL'} DO BILHETE ${tk}: ${vl ? vl[1] + ' ' + vl[2] : ''} EM ${dt[2]} AS ${dt[3]}${ag ? ' POR ' + ag : ''}\n${ag ? ag.slice(0, 3) + ' ' + ag + ' ' + dt[3] + '/' + dt[2] + '\n' : ''}`;
+  });
   txt = txt.replace(/^API[ \t]+TRAVELER\b[^\n]*\n?/gm, '');
   /* segmento OTH (serviço não aéreo, ex. marcador da agência): linha da tela é descartada; AS/XS vira remark legível */
   txt = txt.replace(/^[ \t]*\d{1,2}[ \t]+OTH[ \t][^\n]*\n?/gm, '')
     .replace(/^([AX])S[ \t]+OTH[ \t]+([A-Z0-9]{2})[ \t]+(\d{2}[A-Z]{3})[ \t]+[A-Z]{2}\/[A-Z]{2}\d*[ \t]+([^\n]*)$/gm, (m0, a, cia, dt, resto) => `${a}5H  H-SEGMENTO OTH (SERVICO NAO AEREO) ${a === 'A' ? 'ADICIONADO' : 'REMOVIDO'}: ${cia} ${dt} ${resto.trim()}`);
+  /* DIVIDED/<assinatura> hhmm/DDMMMYY NOVAPNR: eco do split na tela de remarks; vira remark legível */
+  txt = txt.replace(/^[ \t]*DIVIDED\/([A-Z0-9]{4,8})[ \t]+(\d{4})\/(\d{2}[A-Z]{3}\d{2})[ \t]+([A-Z0-9]{5,6})[ \t]*$/gm, 'A5H  H-DIVIDED (SPLIT) POR $1 EM $3 AS $2: NOVA RESERVA $4');
   txt = txt.replace(/^[ \t]*NO[ \t]+HIST(?:ORY|ORIA)?[ \t]*$\n?/gim, '');   /* aviso do Sabre: reserva sem histórico (só tela do itinerário) */   /* dados API do passageiro (sem relevância) */
   /* remarks colados da tela de histórico/remarks (HS-, REG-, FOP-, PRTONTKT-, ITINERARY-, com ou sem numeração "1. ") */
   txt = txt.replace(/^[ \t]*\d{1,3}\.[ \t]*(\*{3,}[^\n]*)$/gm, 'H-$1').replace(/^[ \t]*\d{1,3}\.[ \t]*¥\*([^\n]*)$/gm, 'H-$1');   /* "5. ****EMISION…" e eco "8. ¥*NMP/…" da tela de remarks */
-  txt = txt.replace(/^[ \t]*\d{1,3}\.[ \t]*(?=(?:HS-|REG-|FOP-|PRTONTKT-|ITINERARY-|H-|TBM\*|EBIZ-ORDER|XXAUTH)\S*)/gm, '')
+  txt = txt.replace(/^[ \t]*\d{1,3}\.[ \t]*(?=(?:HS-|REG-|FOP-|PRTONTKT-|ITINERARY-|H-|TBM\*|EBIZ-ORDER|XXAUTH|PNR WORKED|INVOL CHG|CHECK IN|NO ACTIONABLE|BAG-TAG)\S*)/gm, '')
     .replace(/^FOP-(TBM\*[^\n]*)$/gm, 'A5F  -$1')
     .replace(/^(?:HS|REG|PRTONTKT|ITINERARY)-(?![A-Z]{3}-[A-Z0-9]{2}[ \t])([^\n]*)$/gm, (m0, r) => /^[A-Z]+\/[A-Z ]+?\s(?:MR|MS|MRS|MISS|CHD|INF)\b/.test(r) ? '' : `A5H  H-${r.trim()}`);
   /* linhas soltas da tela da reserva (sem prefixo de ação): OSI … e H-… */
   txt = txt.replace(/^OSI[ \t]+/gm, 'A3O  OSI ').replace(/^(H-[^\n]*)$/gm, 'A5H  $1');
   txt = txt.replace(/^(CHECK IN[^\n]*\/[A-Z ]*[A-Z])[ \t]*\n([A-Z][A-Z ]* (?:MR|MS|MRS|MISS|CHD|INF))[ \t]*$/gm, '$1 $2')   /* nome do CHECK IN quebrado na linha seguinte */
-    .replace(/^([A-Z0-9]{3}-[A-Z0-9]{3}-[A-Z0-9]{2}[ \t]+[A-Z0-9]{5,7})[-./]+([ \t]+\d{3,4}\/\d{2}[A-Z]{3}\d{2})/gm, '$1$2');   /* assinatura com hífen sobrando */
-  txt = txt.replace(/^((?:CHECK IN|EBIZ-ORDER|XXAUTH|NO ACTIONABLE TICKETS|BAG-TAG|PNR WORKED|\*{3,})[^\n]*)$/gm, 'A5H  H-$1').replace(/^(TBM\*[^\n]*)$/gm, 'A5F  -$1')
+    .replace(/^([A-Z0-9]{3}-[A-Z0-9]{3}-[A-Z0-9]{2}[ \t]+[A-Z0-9]{5,7})[-./,@]+([ \t]+\d{3,4}\/\d{2}[A-Z]{3}\d{2})/gm, '$1$2');   /* assinatura com hífen/@ sobrando */
+  txt = txt.replace(/^((?:CHECK IN|EBIZ-ORDER|XXAUTH|NO ACTIONABLE TICKETS|BAG-TAG|PNR WORKED|INVOL CHG|\*{3,})[^\n]*)$/gm, 'A5H  H-$1').replace(/^(TBM\*[^\n]*)$/gm, 'A5F  -$1')
     .replace(/^(?:[A-Z0-9]{2}\d{3,4}\s+)?[A-Z]+\/[A-Z ]+?\s(?:MR|MS|MRS|MISS|CHD|INF)(?:\s+(?:[A-Z0-9]{2}\d{3,4}\s*)?(?:[A-Z]+\/[A-Z ]+?\s(?:MR|MS|MRS|MISS|CHD|INF))?)*\s*$\n?/gm, '');   /* linhas só com nomes de passageiros: ignoradas */
   const L = txt.split('\n');
   const dataDoVoo = (num, trecho) => {
