@@ -1461,6 +1461,16 @@ function converterVCR(txt){
 }
 function normalizarFormatoCompacto(txt){
   if(txt.includes('$')) txt = txt.replace(/\$/g, '¥');
+  txt = txt.replace(/(\d{3,4}\/\d{2}[A-Z]{3}\d{2})(?=[AX]\d[A-Z][ \t])/g, '$1\n');   /* históricos colados um no outro: a última assinatura fica grudada na primeira linha do próximo */
+  txt = txt.replace(/^((?:AS|XS|SC|MS)[ \t]+[^\n]*\/RL[^\n]*)\n\/E[ \t]*$/gm, '$1 /E');   /* "/E" do segmento caiu na linha seguinte */
+  txt = txt.replace(/^[ \t]*(?:\d{1,3}\.[ \t]*)?US¥Z\/\d{4,6}[ \t]*$\n?/gm, '');   /* fim do endereço do remark MTO.PURCHASER (continua na linha seguinte) */
+  /* PRICE QUOTE RECORD (cotação PQ): vira um remark + assinatura do final do bloco */
+  txt = txt.replace(/^[ \t]*PRICE QUOTE RECORD[^\n]*\n([\s\S]*?)^[ \t]*([A-Z]{3})[ \t]+([A-Z]{3})[ \t]*([A-Z0-9]{4})[ \t]+(\d{4})\/(\d{2}[A-Z]{3})[ \t]+STATUS-(\w+)[^\n]*$\n?/gm, (m0, corpo, est, ofc, cod, hm, dm, st) => {
+    const yy = (txt.match(/\d{2}[A-Z]{3}(\d{2})\b/) || [])[1] || String(new Date().getFullYear()).slice(2);
+    const pq = (corpo.match(/^[ \t]*PQ[ \t]+(\d+)/m) || [])[1] || '', tot = (corpo.match(/(BRL|USD)([\d.]+)[A-Z]{3}[ \t]*$/m) || []), ld = (corpo.match(/LAST DAY TO PURCHASE[ \t]+(\S+)/) || [])[1] || '';
+    const voos = []; corpo.replace(/^[ \t]*\d{2}[ \t]+[A-Z][ \t]+([A-Z]{3})[ \t]+([A-Z0-9]{2})[ \t]+(\w+)[ \t]+(\d{2}[A-Z]{3})/gm, (x, o, c, v, d) => { voos.push(`${c}${v.replace(/^[A-Z]{2}/, '')} ${d} ${o}`); return x; });
+    return `A5H  H-COTACAO PQ ${pq}: ${tot[1] ? tot[1] + ' ' + tot[2] : ''}${ld ? ' · COMPRAR ATE ' + ld : ''}${voos.length ? ' · ' + voos.join(' / ') : ''} · STATUS ${st}\n${est} ${ofc}${cod} ${hm}/${dm}${yy}\n`;
+  });
   txt = txt.replace(/^(R-[^\n]*?)[ \t]*\n-[ \t]+(\d{3,4}\/\d{2}[A-Z]{3}\d{2})[ \t]*$/gm, '$1 $2');   /* assinatura quebrada em duas linhas */
   /* tela da reserva (*A): descarta o que não é histórico e aproveita assinatura, time limit e SSR dos "FACTS" */
   if(/^\*A\s*$/m.test(txt)){
@@ -1474,16 +1484,22 @@ function normalizarFormatoCompacto(txt){
   /* ruído de sistema: blocos "FAKE COUNTRY TEST\" (HDQ8SO9) que só trocam o H-POS */
   txt = txt.replace(/^(?:[AX]5H[ \t]+H-POS-[A-Z]{2}[^\n]*\n){1,2}R-[ \t]+FAKE COUNTRY TEST[^\n]*\nOAC-[^\n]*\n[^\n]*HDQ8SO9[^\n]*(?:\n|$)/gm, '');
   /* log de controle de cupom do bilhete (RTND / CTRL / OC): vira um remark + assinatura no formato normal */
-  if(/^(?:RTND|CTRL|OC)\s+\d{13}\s+CPN/m.test(txt)){
-    txt = txt.replace(/^(RTND|CTRL|OC)\s+(\d{13})\s+CPN\s+(\S+)\s*\n((?:[ \t]+\S[^\n]*\n)+)/gm, (m0, tp, tk, cpn, det) => {
-      const ls = det.split('\n').map(x => x.trim()).filter(Boolean), fl = ls.find(x => /^FROM-/.test(x)) || '', txtDet = ls.filter(x => !/^FROM-/.test(x)).join(' ');
-      return `A5H  H-CUPOM ${tp} BILHETE ${tk} CPN ${cpn}: ${txtDet}${fl ? ' | ' + fl.replace(/\s+/g, ' ') : ''}\n`;
-    }).replace(/^([A-Z]{3}(?:-[A-Z]{3})?)\s+([A-Z0-9]{5,7}|SYS)\s+(\d{2}[A-Z]{3}\d{2})\/(\d{4})\s+[A-Z0-9]{4,8}\s*$/gm, '$1 $2 $4/$3');
+  if(/^[A-Z]{2,4}[ \t]+\d{13}(?:[ \t]+CPN|[ \t]*\n[ \t]+\S)/m.test(txt)){   /* RTND, CTRL, OC, OFF, CKI, LIF, USE, SAC, RVL, OSO, ALTR, FF… */
+    txt = txt.replace(/^([A-Z]{2,4})[ \t]+(\d{13})(?:[ \t]+CPN[ \t]+(\S+))?[ \t]*\n((?:[ \t]+\S[^\n]*\n)*)/gm, (m0, tp, tk, cpn, det) => {
+      const ls = det.split('\n').map(x => x.trim()).filter(Boolean);
+      let sigSys = '';
+      if(ls.length && /^\d{2}[A-Z]{3}\d{2}\/\d{4}[ \t]+\S+$/.test(ls[ls.length - 1])){   /* RVL: data/hora sem assinatura (sistema) */
+        const d = ls.pop().match(/^(\d{2}[A-Z]{3}\d{2})\/(\d{4})/); sigSys = `SYS SYS ${d[2]}/${d[1]}\n`;
+      }
+      const fl = ls.find(x => /^FROM-/.test(x)) || '', txtDet = ls.filter(x => !/^FROM-/.test(x)).join(' ');
+      return `A5H  H-CUPOM ${tp} BILHETE ${tk}${cpn ? ' CPN ' + cpn : ''}: ${txtDet}${fl ? ' | ' + fl.replace(/\s+/g, ' ') : ''}\n${sigSys}`;
+    }).replace(/^([A-Z]{3}(?:-[A-Z]{3})?)\s+([A-Z0-9*]{5,7}|SYS)\s+(\d{2}[A-Z]{3}\d{2})\/(\d{4})\s+[A-Z0-9]{4,8}\s*$/gm, '$1 $2 $4/$3');
   }
   txt = txt.replace(/^([AX])9[ \t]+(.+)$/gm, (m0, a, r) => `${a}5H  H-TELEFONE ${r}`).replace(/^([AX])8[ \t]+(TL\d+.*)$/gm, (m0, a, r) => `${a}5H  H-PRAZO DE EMISSÃO ${r}`)
     .replace(/^([A-Z]{3}-[ \t]*[A-Z0-9]{3,4}\d[A-Z0-9]*),([A-Z0-9]+)([ \t]+\d{3,4}\/\d{2}[A-Z]{3}\d{2})/gm, '$1$2$3')
     .replace(/^(\S+-\S+-\S+[ \t]+[A-Z0-9]{5,7}),([A-Z0-9]*)([ \t])/gm, '$1$2$3').replace(/^([A-Z]{3})[ \t]+([A-Z0-9]{5,7}),([ \t])/gm, '$1 $2$3');
   /* nome (AN/XN), e-mail (APE/XPE) e reservas vinculadas/split (AL/XL) do passageiro: viram remarks legíveis */
+  txt = txt.replace(/^([AX]PE\*?[^\n]*)\n[A-Z][ \t]*$/gm, '$1');   /* e-mail cortado: sobra uma letra solta na linha seguinte */
   txt = txt.replace(/^([AX])N[ \t]+\d?([A-Z][^\n*¥]*?)(?:\*[A-Z]{3}(?:-[0-9A-Z]+)?)?[ \t¥]*$/gm, (m0, a, nome) => `${a}5H  H-NOME DO PASSAGEIRO ${a === 'A' ? 'ADICIONADO' : 'REMOVIDO'}: ${nome.trim()}`)
     .replace(/^([AX])PE\*?[ \t]+[^\n]*$/gm, (m0, a) => `${a}5H  H-E-MAIL DO PASSAGEIRO ${a === 'A' ? 'ADICIONADO' : 'REMOVIDO'}`)
     .replace(/^([AX])L[ \t]+([A-Z0-9]{6,}\/[^\n]*)$/gm, (m0, a, r) => `${a}5H  H-RESERVA VINCULADA (SPLIT) ${a === 'A' ? 'ADICIONADA' : 'REMOVIDA'}: ${r.trim()}`);
@@ -1494,10 +1510,14 @@ function normalizarFormatoCompacto(txt){
   txt = txt.replace(/^([AXM]4S[ \t]+SSR[ \t]+OTHS[ \t]+\/DOCRMK[^\n]*)\n([A-Z][A-Z ]*)$/gm, '$1 $2').replace(/^([AXM]4S[ \t]+)SSR[ \t]+OTHS[ \t]+\/DOCRMK[ \t]+/gm, '$1SSR DOCRMK LA HK1 ');
   /* "Facts" copiados do Sabre em HTML (<html>1. YY <b>SSR DOCS </b>…): viram SSR/OSI; os títulos são descartados */
   if(/^<HTML>/m.test(txt)){
-    txt = txt.replace(/^<HTML><B>(?:LA|GENERAL) FACTS[ \t]*<\/B>[ \t]*$\n?/gm, '')
+    txt = txt.replace(/^<HTML><B>REMARKS<\/?B>[ \t]*$\n?/gm, '')
+      .replace(/^<HTML><TABLE[^\n]*<B>TAX:<\/B><\/TD><TD[^>]*>([^<]*)<\/TD>.*$/gm, (m0, t) => `A5H  H-TAXAS: ${t.trim()}`);
+    txt = txt.replace(/^(<HTML>\d+\.[ \t]+[A-Z0-9]{2}[ \t]+<B>SSR[ \t]+[A-Z]{3,4}[ \t]*<\/B>)[ \t]*\n<HTML>(?!\d+\.)([^\n]*)$/gm, (m0, a, b) => a + ' ' + b.replace(/([A-Z])<BR>([A-Z])/g, '$1$2'))
+      .replace(/^<HTML><B>(?:LA|GENERAL) FACTS[ \t]*<\/B>[ \t]*$\n?/gm, '')
       .replace(/^<HTML>\d+\.[ \t]+([A-Z0-9]{2})[ \t]+<B>(SSR|OSI)[ \t]*([A-Z]{3,4})?[ \t]*<\/B>[ \t]*([^\n]*)$/gm, (m0, cia, tp, cod, resto) => {
         resto = resto.replace(/<FONT[^>]*>.*$/, '').replace(/<\/?BR>/g, ' ').replace(/\s+/g, ' ').trim();
         if(tp === 'OSI') return `A3O  OSI ${cod ? cod + ' ' : ''}${resto}`;
+        if(cod === 'DOCS' && /^[A-Z0-9]{2}[ \t]HK\d?\//.test(resto)) return `A4S  SSR DOCS ${resto}`;
         if(cod === 'DOCS') return `A4S  SSR DOCS LA HK1/${resto.replace(/[ \t]*\/HK1$/, '').trim().split(/\s+/).join('/')}`;
         return `A4S  SSR ${cod || ''} ${/^[A-Z0-9]{2}[ \t]/.test(resto) ? '' : cia + ' '}${resto}`.replace(/ {2,}/g, ' ').replace(/^A4S SSR/, 'A4S  SSR');
       });
@@ -1509,24 +1529,31 @@ function normalizarFormatoCompacto(txt){
     if(!dt) return m0;
     return `A5H  H-REEMBOLSO ${dt[1] === 'FULL' ? 'TOTAL' : 'PARCIAL'} DO BILHETE ${tk}: ${vl ? vl[1] + ' ' + vl[2] : ''} EM ${dt[2]} AS ${dt[3]}${ag ? ' POR ' + ag : ''}\n${ag ? ag.slice(0, 3) + ' ' + ag + ' ' + dt[3] + '/' + dt[2] + '\n' : ''}`;
   });
+  txt = txt.replace(/^(SSR[ \t]+[A-Z]{4})[ \t]+([A-Z]{2}\d)\/([^\n]*)$/gm, 'A4S  $1 LA $2 $3');   /* "SSR OFFL HK1/LA3691 LDBGRU 26DEC26" (sem cia) */
   txt = txt.replace(/^API[ \t]+TRAVELER\b[^\n]*\n?/gm, '');
   /* segmento OTH (serviço não aéreo, ex. marcador da agência): linha da tela é descartada; AS/XS vira remark legível */
   txt = txt.replace(/^[ \t]*\d{1,2}[ \t]+OTH[ \t][^\n]*\n?/gm, '')
     .replace(/^([AX])S[ \t]+OTH[ \t]+([A-Z0-9]{2})[ \t]+(\d{2}[A-Z]{3})[ \t]+[A-Z]{2}\/[A-Z]{2}\d*[ \t]+([^\n]*)$/gm, (m0, a, cia, dt, resto) => `${a}5H  H-SEGMENTO OTH (SERVICO NAO AEREO) ${a === 'A' ? 'ADICIONADO' : 'REMOVIDO'}: ${cia} ${dt} ${resto.trim()}`);
   /* DIVIDED/<assinatura> hhmm/DDMMMYY NOVAPNR: eco do split na tela de remarks; vira remark legível */
-  txt = txt.replace(/^[ \t]*DIVIDED\/([A-Z0-9]{4,8})[ \t]+(\d{4})\/(\d{2}[A-Z]{3}\d{2})[ \t]+([A-Z0-9]{5,6})[ \t]*$/gm, 'A5H  H-DIVIDED (SPLIT) POR $1 EM $3 AS $2: NOVA RESERVA $4');
+  txt = txt.replace(/^[ \t]*(?:\d{1,3}\.[ \t]*)?DIVIDED\/([A-Z0-9]{4,8})[ \t]+(\d{4})\/(\d{2}[A-Z]{3}\d{2})[ \t]+([A-Z0-9]{5,6})[ \t]*$/gm, 'A5H  H-DIVIDED (SPLIT) POR $1 EM $3 AS $2: NOVA RESERVA $4');
   txt = txt.replace(/^[ \t]*NO[ \t]+HIST(?:ORY|ORIA)?[ \t]*$\n?/gim, '');   /* aviso do Sabre: reserva sem histórico (só tela do itinerário) */   /* dados API do passageiro (sem relevância) */
   /* remarks colados da tela de histórico/remarks (HS-, REG-, FOP-, PRTONTKT-, ITINERARY-, com ou sem numeração "1. ") */
+  txt = txt.replace(/^([ \t]*\d{1,3}\.[ \t]*QUEUE PLACED[^\n]*\bFOR)[ \t]*\n[ \t]*\d{1,3}\.[ \t]*([^\n]+)$/gm, '$1 $2');   /* remark partido em duas linhas numeradas */
   txt = txt.replace(/^[ \t]*\d{1,3}\.[ \t]*(\*{3,}[^\n]*)$/gm, 'H-$1').replace(/^[ \t]*\d{1,3}\.[ \t]*¥\*([^\n]*)$/gm, 'H-$1');   /* "5. ****EMISION…" e eco "8. ¥*NMP/…" da tela de remarks */
-  txt = txt.replace(/^[ \t]*\d{1,3}\.[ \t]*(?=(?:HS-|REG-|FOP-|PRTONTKT-|ITINERARY-|H-|TBM\*|EBIZ-ORDER|XXAUTH|PNR WORKED|INVOL CHG|CHECK IN|NO ACTIONABLE|BAG-TAG)\S*)/gm, '')
+  txt = txt.replace(/^[ \t]*\d{1,3}\.[ \t]*(?=(?:HS-|REG-|FOP-|PRTONTKT-|ITINERARY-|H-|TBM\*|EBIZ-ORDER|XXAUTH|PNR WORKED|INVOL CHG|CHECK IN|NO ACTIONABLE|BAG-TAG|QUEUE PLACED|AMT BRL|\d\.\d[ \t]+AMT BRL|REVALIDATION PROCESS)\S*)/gm, '')
     .replace(/^FOP-(TBM\*[^\n]*)$/gm, 'A5F  -$1')
     .replace(/^(?:HS|REG|PRTONTKT|ITINERARY)-(?![A-Z]{3}-[A-Z0-9]{2}[ \t])([^\n]*)$/gm, (m0, r) => /^[A-Z]+\/[A-Z ]+?\s(?:MR|MS|MRS|MISS|CHD|INF)\b/.test(r) ? '' : `A5H  H-${r.trim()}`);
+  txt = txt.replace(/^([A-Z0-9]{3}-[A-Z0-9]{3}-[A-Z0-9]{2}[ \t]+[A-Z0-9]{3,6})\/([A-Z0-9])(?=[ \t]+\d{3,4}\/\d{2}[A-Z]{3}\d{2}[ \t]*$)/gm, '$1$2')   /* código com barra: GRU51/X */
+    .replace(/^[ \t]*-[ \t]*\/[ \t]*$\n?/gm, '');   /* "- /" solto entre históricos */
+  { const Ls = txt.split('\n'); let i = 0;   /* começo cortado: continuações de uma linha que ficou de fora */
+    while(i < Ls.length && /^ {4,}\S/.test(Ls[i]) && !INICIO.test(Ls[i].trim())) i++;
+    if(i > 0 && i < Ls.length) txt = Ls.slice(i).join('\n'); }
   /* linhas soltas da tela da reserva (sem prefixo de ação): OSI … e H-… */
   txt = txt.replace(/^OSI[ \t]+/gm, 'A3O  OSI ').replace(/^(H-[^\n]*)$/gm, 'A5H  $1');
   txt = txt.replace(/^(CHECK IN[^\n]*\/[A-Z ]*[A-Z])[ \t]*\n([A-Z][A-Z ]* (?:MR|MS|MRS|MISS|CHD|INF))[ \t]*$/gm, '$1 $2')   /* nome do CHECK IN quebrado na linha seguinte */
     .replace(/^([A-Z0-9]{3}-[A-Z0-9]{3}-[A-Z0-9]{2}[ \t]+[A-Z0-9]{5,7})[-./,@]+([ \t]+\d{3,4}\/\d{2}[A-Z]{3}\d{2})/gm, '$1$2');   /* assinatura com hífen/@ sobrando */
-  txt = txt.replace(/^((?:CHECK IN|EBIZ-ORDER|XXAUTH|NO ACTIONABLE TICKETS|BAG-TAG|PNR WORKED|INVOL CHG|\*{3,})[^\n]*)$/gm, 'A5H  H-$1').replace(/^(TBM\*[^\n]*)$/gm, 'A5F  -$1')
-    .replace(/^(?:[A-Z0-9]{2}\d{3,4}\s+)?[A-Z]+\/[A-Z ]+?\s(?:MR|MS|MRS|MISS|CHD|INF)(?:\s+(?:[A-Z0-9]{2}\d{3,4}\s*)?(?:[A-Z]+\/[A-Z ]+?\s(?:MR|MS|MRS|MISS|CHD|INF))?)*\s*$\n?/gm, '');   /* linhas só com nomes de passageiros: ignoradas */
+  txt = txt.replace(/^((?:CHECK IN|EBIZ-ORDER|XXAUTH|NO ACTIONABLE TICKETS|BAG-TAG|PNR WORKED|INVOL CHG|QUEUE PLACED|AMT BRL|\d\.\d[ \t]+AMT BRL|REVALIDATION PROCESS|\*{3,})[^\n]*)$/gm, 'A5H  H-$1').replace(/^(TBM\*[^\n]*)$/gm, 'A5F  -$1')
+    .replace(/^[ \t]*(?:\d{1,3}\.[ \t]*)?(?:[A-Z0-9]{2}\d{3,4}\s+)?[A-Z]+\/[A-Z ]+?\s(?:MR|MS|MRS|MISS|CHD|INF)\b([^\n]*)$\n?/gm, (m0, resto) => /^(?:\s+[A-Z0-9\/]+)*\s*$/.test(resto) ? '' : m0);   /* linhas só com nomes de passageiros: ignoradas */
   const L = txt.split('\n');
   const dataDoVoo = (num, trecho) => {
     const re1 = new RegExp(`(?:^|\\s)(?:[A-Z0-9]{2})?${num}[A-Z]?\\s+(\\d{2}[A-Z]{3})\\s+${trecho}`), re2 = new RegExp(`(?<![0-9])${num}[A-Z]?(\\d{2}[A-Z]{3})\\b`);
@@ -1538,7 +1565,7 @@ function normalizarFormatoCompacto(txt){
   return L.map(x => {
     const t = x.trim();
     if(/^R-\s/.test(t)) ultR = t;
-    let m = t.match(/^([A-Z0-9]{3,4})-\s+([A-Z0-9*.¥]+)\s+(\d{3,4})\/(\d{2}[A-Z]{3}\d{2})$/);
+    let m = t.match(/^([A-Z0-9]{3,4})-\s+([A-Z0-9*.¥]+)(?:\/{1,2})?\s+(\d{3,4})\/(\d{2}[A-Z]{3}\d{2})$/);   /* aceita "BSB7A//" */
     if(m){
       const sig = m[2].replace(/¥/g, '');
       if(/^X+$/.test(sig)) return `${m[3]}/${m[4]}`;
@@ -2074,6 +2101,11 @@ function analisar(){
     else if((m = l.match(/^([AX])7\s+TV\s+(\d{13})\s+\*VOID\*/))){
       ev = mk('cat-ticket', svgTicket(), 'Bilhete anulado (VOID)', `Ticket virtual (TV) ${m[2]}`, 'VOID', 'b-warn',
         [{l:'Ticket virtual (TV)', v:m[2]},{l:'Observação', v:'O VOID cria um ticket virtual (TV) que anula o bilhete emitido. Confira se o itinerário voltou ao anterior.'}], l, {kind:'void', tv:m[2], sig:'', data:''});
+    }
+    else if((m = l.match(/^([AX])8\s+TL([A-Z]{3})([A-Z0-9]{2})?(\d{3,4}[AP])\/(\d{2}[A-Z]{3})(?:-([A-Z]{3}))?/))){
+      const add = m[1] === 'A', hh = m[4].replace(/^(\d{1,2})(\d{2})([AP])$/, (x, h, mi, ap) => `${h.padStart(2, '0')}:${mi}${ap === 'A' ? ' (manhã)' : ' (tarde/noite)'}`);
+      ev = mk('cat-ticket', svgTicket(), add ? 'Prazo de emissão (TL) definido' : 'Prazo de emissão (TL) removido', `Prazo ${m[5]} às ${hh} · cidade ${m[2]}${m[3] ? ' · ' + m[3] : ''}`, add ? 'Prazo' : 'Removido', add ? 'b-warn' : 'b-gray',
+        [{l:'Prazo (time limit)', v:`${m[5]} às ${hh}`},{l:'Cidade do prazo', v:m[2]},...(m[3] ? [{l:'Companhia', v:m[3]}] : []),{l:'Observação', v:'TL = limite para emitir o bilhete; vencido, o Sabre pode cancelar os segmentos. O horário é de 12h (A = manhã, P = tarde/noite).'}], l, {kind:'prazo_tl', add, data:m[5], sig:''});
     }
     else if(/^X7\s+TA[WX]\/?\s*$/.test(l)){
       ev = mk('cat-ticket', svgTicket(), 'Prazo de emissão (TAW) removido', 'Prazo removido (data não informada)', 'Removido', 'b-gray',
