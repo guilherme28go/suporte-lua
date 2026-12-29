@@ -405,6 +405,80 @@
         });
     }
     var ultimaBusca = 0;
+    /* Economia de dados do Supabase: as imagens das mensagens (até 700 KB cada) eram baixadas de novo a cada
+       consulta. Agora ficam guardadas no aparelho (IndexedDB) por 60 minutos enquanto a lista de mensagens
+       não mudar. Se algo mudar, baixa de novo. */
+    var ANX_MS = 3600000;
+    function idb() {
+        return new Promise(function (ok) {
+            try {
+                var q = indexedDB.open('portal_msg_cache', 1);
+                q.onupgradeneeded = function () {
+                    q.result.createObjectStore('anexos');
+                };
+                q.onsuccess = function () {
+                    ok(q.result);
+                };
+                q.onerror = function () {
+                    ok(null);
+                };
+            } catch (e) {
+                ok(null);
+            }
+        });
+    }
+    function idbLer(chave) {
+        return idb().then(function (db) {
+            if (!db) return null;
+            return new Promise(function (ok) {
+                try {
+                    var r = db.transaction('anexos').objectStore('anexos').get(chave);
+                    r.onsuccess = function () {
+                        ok(r.result || null);
+                    };
+                    r.onerror = function () {
+                        ok(null);
+                    };
+                } catch (e) {
+                    ok(null);
+                }
+            });
+        });
+    }
+    function idbGravar(chave, valor) {
+        return idb().then(function (db) {
+            if (!db) return;
+            try {
+                db.transaction('anexos', 'readwrite').objectStore('anexos').put(valor, chave);
+            } catch (e) {}
+        });
+    }
+    function assinatura(lista) {
+        var o = {};
+        lista.forEach(function (m) {
+            o[String(m.id)] = JSON.stringify([m.titulo, m.texto, m.icone, m.estilo, m.formato, m.expira_em]);
+        });
+        return o;
+    }
+    async function anexosCache(lista, anon) {
+        var p = window.suporteLuaPerfil,
+            chave = (anon ? 'anon' : 'u' + (p && p.bp ? p.bp : '')) + '_' + (anon ? 'p' : 'm'),
+            sig = assinatura(lista),
+            c = await idbLer(chave);
+        if (
+            c &&
+            c.sig &&
+            Date.now() - c.t < ANX_MS &&
+            Array.isArray(c.data) &&
+            Object.keys(sig).every(function (id) {
+                return c.sig[id] === sig[id];
+            })
+        )
+            return { data: c.data, error: null };
+        var ra = await sb().rpc(anon ? 'mensagens_anexos_publicas' : 'mensagens_anexos_para_mim');
+        if (!ra.error) idbGravar(chave, { sig: sig, t: Date.now(), data: ra.data || [] });
+        return ra;
+    }
     function buscarSeVelha(ms) {
         if (!document.hidden && Date.now() - ultimaBusca >= ms) buscar();
     }
@@ -435,7 +509,7 @@
             }
             if (lista.length) {
                 try {
-                    var ra = await sb().rpc(anon ? 'mensagens_anexos_publicas' : 'mensagens_anexos_para_mim');
+                    var ra = await anexosCache(lista, anon);
                     if (!ra.error) {
                         var an = {};
                         (ra.data || []).forEach(function (x) {
@@ -478,7 +552,7 @@
         setTimeout(buscar, 300);
     });
     document.addEventListener('visibilitychange', function () {
-        buscarSeVelha(120000);
+        buscarSeVelha(300000);
     });
     document.addEventListener('keydown', function (e) {
         if (e.key === 'Escape' && janelaAtual && ativos[janelaAtual] && ativos[janelaAtual].m.dispensavel)
@@ -486,7 +560,7 @@
     });
     setInterval(podarVencidas, 15000);
     setInterval(function () {
-        buscarSeVelha(300000);
+        buscarSeVelha(600000);
     }, 60000);
     setTimeout(buscar, 1500);
 
@@ -508,7 +582,7 @@
         var intro = el(
             'p',
             'ger-hint',
-            'Escreva um recado para os agentes. Ele aparece em até 1 minuto (para "Todo mundo", até em quem não tem conta) e some sozinho no fim do prazo. Quem fecha com "Entendi" não vê de novo.'
+            'Escreva um recado para os agentes. Ele aparece em até 10 minutos (para "Todo mundo", até em quem não tem conta) e some sozinho no fim do prazo. Quem fecha com "Entendi" não vê de novo.'
         );
         host.appendChild(intro);
         var topo = el('div', 'pf-topo');

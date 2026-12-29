@@ -914,6 +914,40 @@
         return r;
     }
 
+    /* Economia de dados do Supabase: guarda no aparelho a última resposta de cada consulta do conteúdo e reaproveita
+       por 10 minutos (recarregar a página várias vezes não baixa tudo de novo). "Atualizar" manual sempre busca. */
+    var CACHE_MS = 600000;
+    function quem() {
+        var p = window.suporteLuaPerfil;
+        return (p && p.bp ? 'u' + p.bp : 'anon') + '_n' + (Number(window.suporteLuaNivel) || 0);
+    }
+    function cacheLer(k) {
+        k += '_' + quem();
+        try {
+            var o = JSON.parse(localStorage.getItem('portal_cache_' + k) || 'null');
+            if (o && Array.isArray(o.d) && Date.now() - o.t < CACHE_MS) return o.d;
+        } catch (e) {}
+        return null;
+    }
+    function cacheGravar(k, d) {
+        k += '_' + quem();
+        try {
+            localStorage.setItem('portal_cache_' + k, JSON.stringify({ t: Date.now(), d: d }));
+        } catch (e) {
+            try {
+                localStorage.removeItem('portal_cache_' + k);
+            } catch (e2) {}
+        }
+    }
+    async function comCache(k, manual, fn) {
+        if (!manual) {
+            var c = cacheLer(k);
+            if (c) return { data: c, error: null, status: 200 };
+        }
+        var r = await fn();
+        if (r && !r.error && Array.isArray(r.data)) cacheGravar(k, r.data);
+        return r;
+    }
     async function carregar(manual) {
         try {
             return await carregarBase(manual);
@@ -929,25 +963,35 @@
         }
         var meu = ++reqN;
         var rs = await Promise.all([
-            comRetry(function () {
-                return sb
-                    .from('portal_cards')
-                    .select('*')
-                    .order('ordem', { ascending: true })
-                    .order('criado_em', { ascending: true });
-            }, 2),
-            comRetry(function () {
-                return sb.from('portal_textos').select('chave,valor');
-            }, 2),
-            comRetry(function () {
-                return sb.from('portal_abas').select('*').order('ordem', { ascending: true });
-            }, 1),
-            comRetry(function () {
-                return sb.from('portal_permissoes').select('area,papel_editar');
-            }, 1),
-            comRetry(function () {
-                return sb.from('portal_dados').select('chave,valor,atualizado_em').neq('chave', 'fluxos');
-            }, 1)
+            comCache('cards', manual, function () {
+                return comRetry(function () {
+                    return sb
+                        .from('portal_cards')
+                        .select('*')
+                        .order('ordem', { ascending: true })
+                        .order('criado_em', { ascending: true });
+                }, 2);
+            }),
+            comCache('textos', manual, function () {
+                return comRetry(function () {
+                    return sb.from('portal_textos').select('chave,valor');
+                }, 2);
+            }),
+            comCache('abas', manual, function () {
+                return comRetry(function () {
+                    return sb.from('portal_abas').select('*').order('ordem', { ascending: true });
+                }, 1);
+            }),
+            comCache('perm', manual, function () {
+                return comRetry(function () {
+                    return sb.from('portal_permissoes').select('area,papel_editar');
+                }, 1);
+            }),
+            comCache('dados', manual, function () {
+                return comRetry(function () {
+                    return sb.from('portal_dados').select('chave,valor,atualizado_em').neq('chave', 'fluxos');
+                }, 1);
+            })
         ]);
         if (meu !== reqN) return false;
         var r1 = rs[0],
