@@ -4,5 +4,7 @@ window.PORTAL_CONFIG = {
     EMAIL_DOMAIN: 'agentes.suportelua.app',
     EXIGIR_LOGIN: false,
     DIAS_ALERTA_SENHA: 20,
-    ROBO: { IA_FUNCAO: 'bright-service' }
+    ROBO: { IA_FUNCAO: 'bright-service' },
+    /* Firebase (Firestore) para aliviar o Supabase. Deixe vazio para desligar. Valores públicos do firebaseConfig. */
+    FIREBASE: { projectId: 'spl-latam', apiKey: 'AIzaSyB7HlJNREvEIgyGiuu1LVcyy3q8TfQeRxA' }
 };

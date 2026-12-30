@@ -939,7 +939,140 @@
             } catch (e2) {}
         }
     }
+
+    /* ===== Firebase (Firestore) como espelho público do conteúdo =====
+       Visitantes e agentes leem um "retrato" do conteúdo publicado no Firestore (não conta no Supabase).
+       Administradores/desenvolvedores continuam lendo direto do Supabase (dados sempre frescos) e,
+       ao salvar, o retrato é republicado pela função "publicar-firebase". Se o Firebase falhar ou
+       estiver desligado (PORTAL_CONFIG.FIREBASE vazio), tudo cai de volta no Supabase. */
+    function fbCfg() {
+        var f = (window.PORTAL_CONFIG || {}).FIREBASE;
+        return f && f.projectId && f.apiKey ? f : null;
+    }
+    function fbValor(v) {
+        if (!v) return null;
+        if (v.stringValue !== undefined) return v.stringValue;
+        return null;
+    }
+    var fbPromessa = null,
+        fbQuando = 0;
+    function fbBaixar() {
+        if (fbPromessa && Date.now() - fbQuando < 15000) return fbPromessa;
+        fbQuando = Date.now();
+        fbPromessa = (async function () {
+            var f = fbCfg();
+            var docs = [],
+                tok = '';
+            for (var i = 0; i < 6; i++) {
+                var url =
+                    'https://firestore.googleapis.com/v1/projects/' +
+                    encodeURIComponent(f.projectId) +
+                    '/databases/(default)/documents/portal_pub?pageSize=300&key=' +
+                    encodeURIComponent(f.apiKey) +
+                    (tok ? '&pageToken=' + encodeURIComponent(tok) : '');
+                var ctl = typeof AbortController === 'function' ? new AbortController() : null;
+                var t = ctl
+                    ? setTimeout(function () {
+                          ctl.abort();
+                      }, 8000)
+                    : 0;
+                var r;
+                try {
+                    r = await fetch(url, ctl ? { signal: ctl.signal } : {});
+                } finally {
+                    if (t) clearTimeout(t);
+                }
+                if (!r.ok) throw new Error('firestore ' + r.status);
+                var j = await r.json();
+                docs = docs.concat(j.documents || []);
+                tok = j.nextPageToken || '';
+                if (!tok) break;
+            }
+            var meta = null,
+                col = { cards: [], textos: [], abas: [], perm: [], dados: [] };
+            docs.forEach(function (d) {
+                var nome = String(d.name || '').split('/').pop();
+                var fl = d.fields || {};
+                if (nome === 'meta') {
+                    meta = fl;
+                    return;
+                }
+                var m = /^(cards|textos|abas|perm|dados)_(\d+)$/.exec(nome);
+                if (!m) return;
+                col[m[1]].push({ n: Number(m[2]), fl: fl });
+            });
+            if (!meta) throw new Error('retrato sem meta');
+            var esperado = JSON.parse(fbValor(meta.contagem) || '{}');
+            var out = {};
+            Object.keys(col).forEach(function (k) {
+                var lista = col[k].sort(function (a, b) {
+                    return a.n - b.n;
+                });
+                if (lista.length !== (esperado[k] || 0)) throw new Error('retrato incompleto: ' + k);
+                if (k === 'dados') {
+                    out[k] = lista.map(function (x) {
+                        return {
+                            chave: fbValor(x.fl.chave),
+                            valor: JSON.parse(fbValor(x.fl.json) || 'null'),
+                            atualizado_em: fbValor(x.fl.atualizado) || null
+                        };
+                    });
+                } else {
+                    var arr = [];
+                    lista.forEach(function (x) {
+                        arr = arr.concat(JSON.parse(fbValor(x.fl.json) || '[]'));
+                    });
+                    out[k] = arr;
+                }
+            });
+            return out;
+        })();
+        fbPromessa.catch(function () {
+            fbPromessa = null;
+        });
+        return fbPromessa;
+    }
+    /* Quem lê do Firebase: visitante (abas) e agente. Admin/dev sempre Supabase. */
+    function fbUsa(k) {
+        if (!fbCfg() || window.suporteLuaFbOff) return false;
+        var n = nivel();
+        if (n >= 2) return false;
+        if (k === 'abas') return n === 0; /* agente vê abas restritas: 1 consulta pequena no Supabase */
+        return true;
+    }
+    async function fbOuSupabase(k, fn) {
+        if (!fbUsa(k)) return fn();
+        try {
+            var o = await fbBaixar();
+            return { data: o[k], error: null, status: 200 };
+        } catch (e) {
+            console.warn('[portal] Firebase indisponível, usando Supabase:', e && e.message);
+            return fn();
+        }
+    }
+    var fbTimer = 0;
+    function fbPublicar() {
+        if (!fbCfg() || nivel() < 2) return;
+        clearTimeout(fbTimer);
+        fbTimer = setTimeout(async function () {
+            try {
+                var s = window.suporteLuaSb || sb;
+                if (!s || !s.functions) return;
+                var r = await s.functions.invoke('publicar-firebase', { body: {} });
+                if (r && r.error) console.warn('[portal] publicar-firebase:', r.error.message || r.error);
+            } catch (e) {
+                console.warn('[portal] publicar-firebase:', e && e.message);
+            }
+        }, 8000);
+    }
+    window.portalPublicarFirebase = function () {
+        fbPublicar();
+    };
     async function comCache(k, manual, fn) {
+        var fn0 = fn;
+        fn = function () {
+            return fbOuSupabase(k, fn0);
+        };
         if (!manual) {
             var c = cacheLer(k);
             if (c) return { data: c, error: null, status: 200 };
@@ -1028,6 +1161,7 @@
         gravarCache(d);
         if (manual) ultimoJson = '';
         aplicarDados(d);
+        if (manual && nivel() >= 2) fbPublicar();
         return true;
     }
 
@@ -2482,7 +2616,7 @@
         }
         if (estado.pronto) render();
         else montarBarras();
-        carregar(true);
+        carregar(false);
     });
 
     var core = (window.PortalCore = {

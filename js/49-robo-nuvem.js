@@ -17,12 +17,42 @@
         var p = window.suporteLuaPerfil;
         return p && p.bp ? String(p.bp) : '';
     }
+    /* Economia de requisições do Supabase: listas do robô ficam 30 min no aparelho e só são buscadas quando o robô é usado */
+    var TTL = 1800000;
+    function quemE() {
+        return bp() || 'anon';
+    }
+    function cacheKey(n) {
+        return 'portal_rn_' + n + '_' + quemE();
+    }
+    function limparCache() {
+        try {
+            Object.keys(localStorage).forEach(function (k) {
+                if (k.indexOf('portal_rn_') === 0) localStorage.removeItem(k);
+            });
+        } catch (e) {}
+    }
+    function rpcC(nome) {
+        try {
+            var o = JSON.parse(localStorage.getItem(cacheKey(nome)) || 'null');
+            if (o && Array.isArray(o.d) && Date.now() - o.t < TTL) return Promise.resolve({ data: o.d, error: null });
+        } catch (e) {}
+        return rpc(nome).then(function (r) {
+            if (r && !r.error && Array.isArray(r.data)) {
+                try {
+                    localStorage.setItem(cacheKey(nome), JSON.stringify({ t: Date.now(), d: r.data }));
+                } catch (e) {}
+            }
+            return r;
+        });
+    }
     function rpc(nome, args) {
         var c = banco();
         if (!c) return Promise.resolve({ error: { message: 'sem banco' } });
         try {
             return Promise.resolve(c.rpc(nome, args || {})).then(
                 function (r) {
+                    if (r && !r.error && /_(salvar|remover)$/.test(nome) && nome !== 'robo_perfil_salvar') limparCache();
                     return r || { error: { message: 'sem resposta' } };
                 },
                 function (e) {
@@ -82,13 +112,14 @@
     var SO_DEV = { ensinar_robo: 1, editar_caixas: 1, editar_conhecimento: 1, manutencao_site: 1 };
     var PERM = { linhas: [], mapa: {} };
     function nivelMin(a) {
+        garantir();
         if (SO_DEV[a]) return 3;
         var v = PERM.mapa[a];
         if (v == null) v = PADRAO[a];
         return v == null ? 3 : Number(v);
     }
     function carregarPerm() {
-        return rpc('robo_permissoes_ler').then(function (r) {
+        return rpcC('robo_permissoes_ler').then(function (r) {
             if (r.error || !Array.isArray(r.data)) return;
             PERM.linhas = r.data;
             PERM.mapa = {};
@@ -297,7 +328,7 @@
             .slice(0, 80);
     }
     function carregarCx() {
-        return rpc('robo_caixas_ler').then(function (r) {
+        return rpcC('robo_caixas_ler').then(function (r) {
             if (r.error || !Array.isArray(r.data)) return;
             CX = {};
             r.data.forEach(function (x) {
@@ -643,7 +674,7 @@
     ];
     var KB = { linhas: [] };
     function carregarKb() {
-        return rpc('robo_conhecimento_ler').then(function (r) {
+        return rpcC('robo_conhecimento_ler').then(function (r) {
             if (r.error || !Array.isArray(r.data)) return;
             KB.linhas = r.data;
         });
@@ -784,6 +815,7 @@
         return out;
     }
     function extras() {
+        garantir();
         var l = [];
         try {
             l = l.concat(extrasKb(), varrerPortal());
@@ -1055,11 +1087,17 @@
     }
 
     /* ------------------------------------------------------------------ INÍCIO */
+    var ultTudo = 0;
     function tudo() {
+        ultTudo = Date.now();
         carregarPerm();
         carregarCx();
         carregarKb();
         sincronizar();
+    }
+    /* só busca quando o robô é usado (e no máximo a cada 30 minutos) */
+    function garantir() {
+        if (banco() && (!ultTudo || Date.now() - ultTudo > TTL)) tudo();
     }
     window.RoboNuvem = {
         agendar: agendar,
@@ -1074,25 +1112,20 @@
         passos: passos,
         extras: extras,
         painel: painel,
-        recarregar: tudo
+        recarregar: function () {
+            limparCache();
+            tudo();
+        },
+        garantir: garantir
     };
     d.addEventListener('suporteLua:auth', function () {
         sincronizado = false;
         sincBp = '';
         sincEmCurso = null;
-        setTimeout(tudo, 300);
-    });
-    d.addEventListener('portal:pronto', function () {
-        setTimeout(tudo, 300);
+        ultTudo = 0;
     });
     d.addEventListener('visibilitychange', function () {
         if (d.visibilityState === 'hidden') enviar();
     });
     window.addEventListener('pagehide', enviar);
-    setTimeout(tudo, 2500);
-    setInterval(function () {
-        carregarPerm();
-        carregarCx();
-        carregarKb();
-    }, 300000);
 })();
