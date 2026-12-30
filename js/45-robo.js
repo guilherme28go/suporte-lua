@@ -4609,7 +4609,9 @@
 
     function msgErroIA(ia) {
         var e = (ia && ia.erro) || '';
-        return e === 'sem_ia' || e === 'nao_logado'
+        return e === 'restrito'
+            ? 'A IA do Robô está restringida nesta conta por um desenvolvedor.'
+            : e === 'sem_ia' || e === 'nao_logado'
             ? 'A IA está desligada ou você não está logado. Entre na sua conta e tente de novo.'
             : e === 'limite' || e === 'limite_min'
               ? 'Atingi o limite de uso da IA por agora. Aguarde um pouco' +
@@ -7650,6 +7652,13 @@
         }
         if (e === 'nao_logado') {
             await dizer(falar('iaSemLogin'));
+            return false;
+        }
+        if (e === 'restrito') {
+            IA.bloqueioAte = Date.now() + 1800000;
+            await dizer(
+                'A IA do Robô está restringida nesta conta por um desenvolvedor. Eu continuo ajudando com o que sei sobre o portal.'
+            );
             return false;
         }
         window.Robo._ultimoErroIA = String(e || 'desconhecido')

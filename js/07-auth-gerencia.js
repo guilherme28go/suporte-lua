@@ -317,6 +317,7 @@
     function msgErro(e) {
         var m = String((e && e.message) || '').toLowerCase(),
             c = e && e.code;
+        if (m.indexOf('acesso restrito') >= 0) return String(e.message);
         if (m.indexOf('invalid login') >= 0) return 'BP ou senha incorretos.';
         if (c === 'user_already_exists' || m.indexOf('already registered') >= 0)
             return 'Este BP já tem conta. Use a aba "Entrar".';
@@ -1027,6 +1028,63 @@
         }
     }
 
+    /* Restrições de usuário (aplicadas por desenvolvedores). A trava de verdade fica no servidor; aqui só avisamos
+       e, se a conta estiver com "acesso" restrito, encerramos a sessão. Cache de 5 min para poupar o Supabase. */
+    var RESTR_MS = 300000;
+    window.suporteLuaRestricoes = [];
+    window.suporteLuaRestricao = function (tipo) {
+        var l = window.suporteLuaRestricoes || [],
+            agora = Date.now();
+        for (var i = 0; i < l.length; i++) {
+            var x = l[i];
+            if ((x.tipo === tipo || x.tipo === 'acesso') && (!x.expira_em || new Date(x.expira_em).getTime() > agora))
+                return x;
+        }
+        return null;
+    };
+    function textoRestricao(x) {
+        var o = {
+            acesso: 'acessar a conta',
+            formularios: 'enviar formulários',
+            scripts: 'compartilhar scripts',
+            desafio: 'participar do Desafio',
+            lounge: 'usar o Lounge',
+            robo_ia: 'usar a IA do Robô'
+        };
+        var t =
+            x.tipo === 'acesso'
+                ? 'O acesso a esta conta foi restringido por um desenvolvedor.'
+                : 'Esta conta está sem permissão para ' + (o[x.tipo] || 'usar este recurso') + '.';
+        if (x.motivo) t += ' Motivo: ' + x.motivo + '.';
+        if (x.expira_em) {
+            try {
+                t += ' Vale até ' + new Date(x.expira_em).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }) + '.';
+            } catch (e) {}
+        }
+        return t;
+    }
+    async function carregarRestricoes(user, fresco) {
+        var k = 'portal_restr_' + user.id,
+            lista = null;
+        if (!fresco) {
+            try {
+                var o = JSON.parse(localStorage.getItem(k) || 'null');
+                if (o && Array.isArray(o.d) && Date.now() - o.t < RESTR_MS) lista = o.d;
+            } catch (e) {}
+        }
+        if (!lista) {
+            lista = [];
+            try {
+                var r = await sb.rpc('minhas_restricoes');
+                if (!r.error && Array.isArray(r.data)) lista = r.data;
+            } catch (e) {}
+            try {
+                localStorage.setItem(k, JSON.stringify({ t: Date.now(), d: lista }));
+            } catch (e) {}
+        }
+        window.suporteLuaRestricoes = lista;
+        return lista;
+    }
     async function carregarPerfil(user, senha) {
         var r = await comRetry(function () {
             return sb
@@ -1063,6 +1121,20 @@
         p.integrallUser = d.integrall_usuario || '';
         p.salt = d.salt_cofre;
         p.acessosEm = d.acessos_atualizados_em || '';
+        var restr = await carregarRestricoes(user, !!senha);
+        for (var ri = 0; ri < restr.length; ri++) {
+            var rx = restr[ri];
+            if (rx.tipo === 'acesso' && (!rx.expira_em || new Date(rx.expira_em).getTime() > Date.now())) {
+                saindo = true;
+                try {
+                    await sb.auth.signOut({ scope: 'local' });
+                } catch (e0) {}
+                saindo = false;
+                var er = new Error('restrito');
+                er.restrito = rx;
+                throw er;
+            }
+        }
         var chave = null;
         try {
             if (senha) {
@@ -1358,7 +1430,13 @@
                 try {
                     await sb.auth.signOut({ scope: 'local' });
                 } catch (e2) {}
-                setMsg('authMsg', 'Não foi possível carregar o seu perfil. Tente de novo em instantes.', false);
+                setMsg(
+                    'authMsg',
+                    e && e.restrito
+                        ? textoRestricao(e.restrito)
+                        : 'Não foi possível carregar o seu perfil. Tente de novo em instantes.',
+                    false
+                );
                 return;
             }
             travar(false);
@@ -1368,6 +1446,14 @@
             if (criar && !perfil.nome) {
                 abrirPerfil(null, true);
             } else toast((ehAdmin() ? 'Bem-vindo, ' : 'Bem-vindo, agente ') + (perfil.nome || 'BP ' + perfil.bp) + '!');
+            if (window.suporteLuaRestricoes && window.suporteLuaRestricoes.length)
+                setTimeout(function () {
+                    toast('Algumas funções desta conta estão restringidas: ' + window.suporteLuaRestricoes
+                        .map(function (x) {
+                            return x.tipo === 'robo_ia' ? 'IA do Robô' : x.tipo;
+                        })
+                        .join(', ') + '.');
+                }, 2500);
         } catch (e) {
             setMsg('authMsg', msgErro(e), false);
         } finally {
@@ -1862,9 +1948,13 @@
                     function () {
                         aplicar({ inicial: true });
                     },
-                    function () {
+                    function (er) {
                         semSessao();
-                        toast('Não foi possível carregar o seu perfil agora. Recarregue a página.');
+                        toast(
+                            er && er.restrito
+                                ? textoRestricao(er.restrito)
+                                : 'Não foi possível carregar o seu perfil agora. Recarregue a página.'
+                        );
                     }
                 );
             },

@@ -275,6 +275,136 @@
         var t = new Date(s).getTime();
         return isFinite(t) ? Math.floor((Date.now() - t) / MS_DIA) : null;
     }
+    /* ---------- Restrições de usuário (SQL 60) ---------- */
+    var TIPOS_RESTR = [
+        ['acesso', 'Bloquear o acesso à conta', 'A pessoa não consegue entrar no portal (nem continuar logada por muito tempo).'],
+        ['formularios', 'Enviar formulários', 'Bloqueia o envio de formulários estando com a conta.'],
+        ['scripts', 'Compartilhar scripts', 'Bloqueia enviar scripts para a biblioteca compartilhada.'],
+        ['desafio', 'Participar do Desafio', 'Bloqueia entrar, carimbar, pedir aprovação e resgatar prêmio.'],
+        ['lounge', 'Usar o Lounge', 'Bloqueia o acesso automático e criar/editar/excluir cabines.'],
+        ['robo_ia', 'Usar a IA do Robô', 'O robô continua respondendo com o conhecimento do portal, sem a IA.']
+    ];
+    function rotuloRestr(t) {
+        for (var i = 0; i < TIPOS_RESTR.length; i++) if (TIPOS_RESTR[i][0] === t) return TIPOS_RESTR[i][1];
+        return t;
+    }
+    function ateTxt(x) {
+        return x.expira_em ? 'até ' + quando(x.expira_em) : 'sem prazo';
+    }
+    function abrirRestricoes(p, ativas, depois) {
+        var corpo = el('div', 'cm-form dev-restr');
+        corpo.appendChild(
+            el(
+                'p',
+                'ger-hint',
+                'BP ' + p.bp + (p.nome ? ' · ' + p.nome : '') + '. As travas valem no servidor: a pessoa vê o motivo ao tentar usar a função.'
+            )
+        );
+        var av = el('p', 'ger-msg');
+        av.hidden = true;
+        var lista = ativas.slice();
+        var boxAt = el('div', 'dev-restr-ativas');
+        function desenhaAtivas() {
+            boxAt.textContent = '';
+            if (!lista.length) {
+                boxAt.appendChild(el('p', 'ger-hint', 'Nenhuma restrição ativa.'));
+                return;
+            }
+            boxAt.appendChild(el('h4', null, 'Restrições ativas'));
+            lista.forEach(function (x) {
+                var li = el('div', 'dev-restr-item');
+                var tx = el('div', 'dev-restr-txt');
+                tx.appendChild(el('strong', null, rotuloRestr(x.tipo)));
+                tx.appendChild(
+                    el(
+                        'small',
+                        null,
+                        ' · ' +
+                            ateTxt(x) +
+                            (x.motivo ? ' · ' + x.motivo : '') +
+                            (x.criado_por_nome ? ' · por ' + x.criado_por_nome : '')
+                    )
+                );
+                li.appendChild(tx);
+                var rm = btn('Remover', 'x', async function () {
+                    rm.disabled = true;
+                    var r = await sb().rpc('restricao_remover', { p_bp: String(p.bp), p_tipos: [x.tipo] });
+                    rm.disabled = false;
+                    if (r.error) return C.aviso(av, erro(r.error));
+                    lista = lista.filter(function (z) {
+                        return z !== x;
+                    });
+                    av.hidden = true;
+                    desenhaAtivas();
+                    depois(p.bp, lista);
+                });
+                li.appendChild(rm);
+                boxAt.appendChild(li);
+            });
+        }
+        desenhaAtivas();
+        corpo.appendChild(boxAt);
+        corpo.appendChild(el('h4', null, 'Aplicar restrição'));
+        var cks = TIPOS_RESTR.map(function (t) {
+            var c = C.caixa(t[1], false);
+            c.n.title = t[2];
+            corpo.appendChild(c.n);
+            corpo.appendChild(el('small', 'ger-hint dev-restr-ajuda', t[2]));
+            return c;
+        });
+        var dur = C.seletor(
+            'Duração',
+            [
+                ['', 'Sem prazo (até remover)'],
+                ['24', '24 horas'],
+                ['72', '3 dias'],
+                ['168', '7 dias'],
+                ['720', '30 dias']
+            ],
+            ''
+        );
+        var mot = C.campo('Motivo (a pessoa vê este texto)', '', 300, 'Ex.: envios repetidos de teste', 2);
+        corpo.appendChild(dur.n);
+        corpo.appendChild(mot.n);
+        corpo.appendChild(av);
+        var ok = el('button', 'btn btn--primary btn--sm');
+        ok.type = 'button';
+        ok.appendChild(C.icon('shield-ban', true));
+        ok.appendChild(el('span', null, 'Aplicar'));
+        ok.addEventListener('click', async function () {
+            var tipos = [];
+            cks.forEach(function (c, i) {
+                if (c.get()) tipos.push(TIPOS_RESTR[i][0]);
+            });
+            if (!tipos.length) return C.aviso(av, 'Marque pelo menos uma restrição.');
+            if (
+                tipos.indexOf('acesso') >= 0 &&
+                !(await window.PortalDialogo.confirmar(
+                    'Bloquear o acesso do BP ' + p.bp + '?\n\nA pessoa não conseguirá entrar no portal enquanto a restrição valer.'
+                ))
+            )
+                return;
+            ok.disabled = true;
+            var r = await sb().rpc('restricao_aplicar', {
+                p_bp: String(p.bp),
+                p_tipos: tipos,
+                p_motivo: mot.get(),
+                p_horas: dur.get() === '' ? null : +dur.get()
+            });
+            ok.disabled = false;
+            if (r.error) return C.aviso(av, erro(r.error));
+            var rl = await sb().rpc('restricoes_lista');
+            var novas = (rl.data || []).filter(function (z) {
+                return String(z.bp) === String(p.bp);
+            });
+            depois(p.bp, novas);
+            C.fecharModal();
+            msg('Restrição aplicada ao BP ' + p.bp + '.', true);
+        });
+        corpo.appendChild(ok);
+        C.abrirModal('Restrições do usuário', 'shield-ban', corpo, true);
+    }
+
     async function equipe(c) {
         c.appendChild(
             titulo(
@@ -297,6 +427,17 @@
             (ra.data || []).forEach(function (x) {
                 acesso[String(x.bp)] = x.ultimo_acesso;
             });
+        var podeRestringir = C.nivel() >= 3,
+            restr = {},
+            semRestr = false;
+        if (podeRestringir) {
+            var rr = await sb().rpc('restricoes_lista');
+            if (rr.error) semRestr = true;
+            else
+                (rr.data || []).forEach(function (x) {
+                    (restr[String(x.bp)] = restr[String(x.bp)] || []).push(x);
+                });
+        }
         var lista = (r.data || []).slice(),
             meuBp = (window.suporteLuaPerfil && window.suporteLuaPerfil.bp) || '';
         function ultimo(p) {
@@ -316,6 +457,14 @@
                     'Para ver o último acesso e o aviso de conta inativa, rode o arquivo 21-equipe-atividade.sql no Supabase (' +
                         erro(ra.error) +
                         ').'
+                )
+            );
+        if (podeRestringir && semRestr)
+            c.appendChild(
+                el(
+                    'p',
+                    'ger-hint',
+                    'Para restringir usuários, rode o arquivo 60-restricoes-usuario.sql no Supabase.'
                 )
             );
         var aviso = el('div', 'eq-aviso');
@@ -381,6 +530,15 @@
                 });
                 celula(tr, p.bp, 'BP');
                 var tdN = celula(tr, p.nome || '—', 'Nome');
+                if (restr[String(p.bp)] && restr[String(p.bp)].length) {
+                    var sr = el('span', 'eq-selo eq-selo--restr', 'Restrito');
+                    sr.title = restr[String(p.bp)]
+                        .map(function (x) {
+                            return rotuloRestr(x.tipo) + ' (' + ateTxt(x) + ')';
+                        })
+                        .join('\n');
+                    tdN.appendChild(sr);
+                }
                 if (inativo(p)) {
                     var bd = el('span', 'eq-selo', 'Conta inativa');
                     bd.title = 'Sem entrar há mais de ' + DIAS_INATIVO + ' dias';
@@ -461,6 +619,23 @@
                 }
                 var tdA = celula(tr, b);
                 tdA.classList.add('eq-acoes');
+                if (podeRestringir && !semRestr && p.role !== 'desenvolvedor') {
+                    var rs = btn(
+                        '',
+                        'shield-ban',
+                        function () {
+                            abrirRestricoes(p, restr[String(p.bp)] || [], function (bp, nova) {
+                                restr[String(bp)] = nova;
+                                desenhaLinhas();
+                            });
+                        },
+                        'ger-ico-btn'
+                    );
+                    rs.setAttribute('aria-label', 'Restrições do BP ' + p.bp);
+                    rs.title = 'Restrições do usuário';
+                    if (meuBp && String(meuBp) === String(p.bp)) rs.disabled = true;
+                    tdA.appendChild(rs);
+                }
                 tdA.appendChild(ex);
                 t.corpo.appendChild(tr);
             });
