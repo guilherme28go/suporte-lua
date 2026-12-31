@@ -102,40 +102,6 @@
         gravarPainel(c);
         aplicarOrdem();
     }
-    function checklist() {
-        var v = P.ler('gerChecklist', null),
-            c = { itens: [], diario: false, dia: hoje() };
-        if (v && typeof v === 'object') {
-            if (Array.isArray(v.itens))
-                c.itens = v.itens
-                    .filter(function (i) {
-                        return i && typeof i.t === 'string' && i.t.trim();
-                    })
-                    .slice(0, 60)
-                    .map(function (i) {
-                        return {
-                            id: String(i.id || Math.random().toString(36).slice(2, 9)),
-                            t: i.t.slice(0, 160),
-                            ok: !!i.ok
-                        };
-                    });
-            c.diario = !!v.diario;
-            c.dia = typeof v.dia === 'string' ? v.dia : c.dia;
-        }
-        if (c.diario && c.dia !== hoje()) {
-            c.itens.forEach(function (i) {
-                i.ok = false;
-            });
-            c.dia = hoje();
-            P.salvar('gerChecklist', c);
-        }
-        return c;
-    }
-    function salvarChecklist(c) {
-        c.dia = c.dia || hoje();
-        P.salvar('gerChecklist', c);
-    }
-
     function barra() {
         var wrap = el('div', 'gp-barra'),
             b = btn(
@@ -206,123 +172,48 @@
         wrap.appendChild(caixa);
         return wrap;
     }
+    function resumoChecklist() {
+        if (window.PortalChecklist) return window.PortalChecklist.resumo();
+        var v = P.ler('gerChecklist', null),
+            it = v && Array.isArray(v.itens) ? v.itens : [];
+        return {
+            total: it.length,
+            feitos: it.filter(function (x) {
+                return x && x.ok;
+            }).length,
+            topicos: v && Array.isArray(v.topicos) ? v.topicos.length : 0
+        };
+    }
     function secaoChecklist() {
         var sec = el('section', 'ger-sec gp-check');
         sec.setAttribute('data-sec', 'checklist');
-        var c = checklist(),
+        var r = resumoChecklist(),
             h = el('div', 'ger-sec-head'),
             t = el('h3');
         t.appendChild(ic('list-checks'));
         t.appendChild(el('span', null, 'Check-list'));
-        var feitos = c.itens.filter(function (i) {
-            return i.ok;
-        }).length;
-        t.appendChild(el('small', 'gp-cont', c.itens.length ? feitos + '/' + c.itens.length : ''));
+        t.appendChild(el('small', 'gp-cont', r.total ? r.feitos + '/' + r.total : ''));
         h.appendChild(t);
         sec.appendChild(h);
-        var lista = el('ul', 'gp-lista');
-        c.itens.forEach(function (i, n) {
-            var li = el('li', 'gp-item' + (i.ok ? ' is-ok' : '')),
-                lb = el('label', 'gp-item-l'),
-                cb = el('input');
-            cb.type = 'checkbox';
-            cb.checked = i.ok;
-            cb.addEventListener('change', function () {
-                i.ok = cb.checked;
-                salvarChecklist(c);
-                atualizar();
-            });
-            lb.appendChild(cb);
-            lb.appendChild(el('span', null, i.t));
-            li.appendChild(lb);
-            var ac = el('span', 'gp-acoes');
-            ac.appendChild(
-                iconBtn('pencil', 'Editar item', async function () {
-                    var v = await window.PortalDialogo.perguntar('Texto do item:', i.t);
-                    if (v != null && v.trim()) {
-                        i.t = v.trim().slice(0, 160);
-                        salvarChecklist(c);
-                        atualizar();
-                    }
-                })
-            );
-            if (n > 0)
-                ac.appendChild(
-                    iconBtn('arrow-up', 'Subir', function () {
-                        c.itens.splice(n - 1, 0, c.itens.splice(n, 1)[0]);
-                        salvarChecklist(c);
-                        atualizar();
-                    })
-                );
-            if (n < c.itens.length - 1)
-                ac.appendChild(
-                    iconBtn('arrow-down', 'Descer', function () {
-                        c.itens.splice(n + 1, 0, c.itens.splice(n, 1)[0]);
-                        salvarChecklist(c);
-                        atualizar();
-                    })
-                );
-            ac.appendChild(
-                iconBtn('trash-2', 'Remover item', function () {
-                    c.itens.splice(n, 1);
-                    salvarChecklist(c);
-                    atualizar();
-                })
-            );
-            li.appendChild(ac);
-            lista.appendChild(li);
-        });
-        if (!c.itens.length)
-            sec.appendChild(
-                el(
-                    'p',
-                    'ger-hint',
-                    'Seu check-list está vazio. Adicione as tarefas que você quer acompanhar (ex.: "Conferir fila de pendências", "Responder a gerência").'
-                )
-            );
-        else sec.appendChild(lista);
-        var f = el('form', 'gp-add'),
-            inp = el('input', 'login-input');
-        inp.type = 'text';
-        inp.maxLength = 160;
-        inp.placeholder = 'Nova tarefa…';
-        inp.setAttribute('aria-label', 'Nova tarefa do check-list');
-        var add = btn('Adicionar', 'plus', null, 'btn btn--primary btn--sm');
-        add.type = 'submit';
-        f.appendChild(inp);
-        f.appendChild(add);
-        f.addEventListener('submit', function (e) {
-            e.preventDefault();
-            var v = inp.value.trim();
-            if (!v) return;
-            c.itens.push({ id: Math.random().toString(36).slice(2, 9), t: v.slice(0, 160), ok: false });
-            salvarChecklist(c);
-            atualizar();
-        });
-        sec.appendChild(f);
-        var rodape = el('div', 'gp-rodape'),
-            dl = el('label', 'gp-op'),
-            d = el('input');
-        d.type = 'checkbox';
-        d.checked = c.diario;
-        d.addEventListener('change', function () {
-            c.diario = d.checked;
-            c.dia = hoje();
-            salvarChecklist(c);
-        });
-        dl.appendChild(d);
-        dl.appendChild(el('span', null, 'Zerar as marcações todo dia'));
-        rodape.appendChild(dl);
-        rodape.appendChild(
-            btn('Desmarcar tudo', 'rotate-ccw', function () {
-                c.itens.forEach(function (i) {
-                    i.ok = false;
-                });
-                salvarChecklist(c);
-                atualizar();
-            })
+        var box = el('div', 'gp-check-cartao');
+        box.appendChild(
+            el(
+                'p',
+                'ger-hint',
+                r.total
+                    ? 'Seu check-list agora fica numa caixa flutuante: arraste, minimize e use tópicos para organizar. Você tem ' +
+                          (r.total - r.feitos) +
+                          ' pendente(s)' +
+                          (r.topicos ? ' em ' + r.topicos + ' tópico(s).' : '.')
+                    : 'Seu check-list agora fica numa caixa flutuante que acompanha você pelo portal. Abra, crie tópicos e adicione as tarefas que quer acompanhar.'
+            )
         );
-        sec.appendChild(rodape);
+        box.appendChild(
+            btn('Abrir caixa flutuante', 'list-checks', function () {
+                if (window.PortalChecklist) window.PortalChecklist.abrir();
+            }, 'btn btn--primary btn--sm')
+        );
+        sec.appendChild(box);
         return sec;
     }
     function secaoUso() {
@@ -424,5 +315,12 @@
     });
     document.addEventListener('suporteLua:auth', function () {
         setTimeout(montar, 50);
+    });
+    document.addEventListener('portal:checklist', function () {
+        var sec = alvo.querySelector('.gp-check');
+        if (!sec || montando || alvo.hidden) return;
+        var r = resumoChecklist(),
+            c = sec.querySelector('.gp-cont');
+        if (c) c.textContent = r.total ? r.feitos + '/' + r.total : '';
     });
 })();
