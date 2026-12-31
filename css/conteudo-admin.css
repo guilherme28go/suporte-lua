@@ -5641,3 +5641,14 @@ html.mx-travado {
         padding: 2px 14px 20px;
     }
 }
+
+.at-check {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    cursor: pointer;
+    line-height: 1.4;
+}
+.at-check input {
+    margin-top: 3px;
+}
