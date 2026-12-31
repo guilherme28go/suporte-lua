@@ -6,6 +6,9 @@
     var JANELA_DIAS = 7;
     var PRAZO_GERAL_H = 2;
     var AFAST_LONGO = 60;
+    var PRAZO_GRAVE_DEPOIS = 30;
+    var PRAZO_TERMINAL = 30;
+    var PRAZO_GRAVIDEZ = 15;
     var PARENTES = [
         ['Pai', 'pai'],
         ['Mãe', 'mãe'],
@@ -223,6 +226,9 @@
     function nomeDoc() {
         return varia().doc || 'atestado';
     }
+    function diasAplica() {
+        return !naoAplica('dias') && S.motivo !== 'internacao';
+    }
     function naoAplica(chave) {
         var m = varia().na;
         return m && m[chave] ? m[chave] : '';
@@ -318,6 +324,8 @@
             contato: iso(new Date()),
             hcont: p2(new Date().getHours()) + ':' + p2(new Date().getMinutes()),
             dias: '',
+            alta: '',
+            semAlta: false,
             flags: {},
             motivo: ''
         };
@@ -395,7 +403,7 @@
         var graves = GRAVES.filter(function (g) {
             return S.motivo === g[0];
         });
-        if (!naoAplica('dias') && isFinite(dias) && dias > AFAST_LONGO) graves.push(GRAVE_LONGO);
+        if (diasAplica() && isFinite(dias) && dias > AFAST_LONGO) graves.push(GRAVE_LONGO);
         if (graves.length) {
             r.tipo = 'grave';
             r.titulo = 'Exceção grave';
@@ -410,38 +418,102 @@
                     '.'
             );
             var dist = difDias(contato, voo),
-                dentro = Math.abs(dist) <= JANELA_DIAS;
+                dentro = dist <= PRAZO_GRAVE_DEPOIS;
             var quando =
                 dist === 0
                     ? 'é no mesmo dia do voo'
                     : 'ocorre ' + plural(Math.abs(dist), 'dia', 'dias') + (dist < 0 ? ' antes' : ' depois') + ' do voo';
-            var distA = difDias(atd, voo),
+            var atOk = true,
+                msgAt = '',
+                idadeMax = S.motivo === 'terminal' ? PRAZO_TERMINAL : S.motivo === 'gravidez' ? PRAZO_GRAVIDEZ : 0,
+                infoOk = '';
+            if (S.motivo === 'internacao') {
+                /* o que vale é se o paciente estava internado no dia do voo: entrada até o voo e (sem alta ou alta a partir do voo) */
+                var alta = S.semAlta ? null : deIso(S.alta);
+                if (atd && difDias(atd, voo) > 0) {
+                    atOk = false;
+                    msgAt =
+                        'A internação começou em ' +
+                        br(atd) +
+                        ', depois da data do voo (' +
+                        br(voo) +
+                        '). O paciente não estava internado no dia do voo.';
+                } else if (alta && difDias(alta, voo) < 0) {
+                    atOk = false;
+                    msgAt =
+                        'O paciente teve alta em ' +
+                        br(alta) +
+                        ', antes da data do voo (' +
+                        br(voo) +
+                        '). No dia do voo ele já não estava internado.';
+                } else if (!alta) {
+                    infoOk =
+                        'Sem data de alta: o paciente segue hospitalizado e não pode viajar. Internação desde ' +
+                        br(atd) +
+                        '.';
+                } else {
+                    infoOk =
+                        'Internação de ' +
+                        br(atd) +
+                        ' até a alta em ' +
+                        br(alta) +
+                        ': o paciente estava internado na data do voo (' +
+                        br(voo) +
+                        ').';
+                }
+            } else if (idadeMax) {
+                var idade = difDias(contato, atd);
+                if (idade > idadeMax) {
+                    atOk = false;
+                    msgAt =
+                        'O ' +
+                        nomeDoc() +
+                        ' foi emitido em ' +
+                        br(atd) +
+                        ', ' +
+                        plural(idade, 'dia', 'dias') +
+                        ' antes do contato (' +
+                        br(contato) +
+                        '). Para ' +
+                        (S.motivo === 'terminal' ? 'doença terminal' : 'gravidez de alto risco') +
+                        ' o documento precisa ter sido emitido em até ' +
+                        idadeMax +
+                        ' dias antes da data do contato. Este está muito antigo e não pode ser aceito.';
+                } else infoOk = 'Documento emitido ' + (idade <= 0 ? 'na data do contato ou depois' : 'há ' + plural(idade, 'dia', 'dias')) + ', dentro do limite de ' + idadeMax + ' dias.';
+            } else {
+                var distA = difDias(atd, voo);
                 atOk = Math.abs(distA) <= JANELA_DIAS;
+                if (!atOk)
+                    msgAt =
+                        'A data do atestado (' +
+                        br(atd) +
+                        ') deve coincidir com a data do voo (' +
+                        br(voo) +
+                        '), com no máximo ' +
+                        JANELA_DIAS +
+                        ' dias de diferença. Ela ' +
+                        (distA < 0
+                            ? 'é ' + plural(-distA, 'dia', 'dias') + ' anterior ao voo'
+                            : 'é ' + plural(distA, 'dia', 'dias') + ' posterior ao voo') +
+                        ', fora do limite.';
+                else
+                    infoOk =
+                        'A data do atestado (' + br(atd) + ') está dentro de ' + JANELA_DIAS + ' dias antes ou depois do voo (' + br(voo) + ').';
+            }
             if (!dentro || !atOk) {
                 r.tipo = 'negado';
                 r.titulo = 'Exceção grave rejeitada';
                 r.motivos = [];
                 r.msg =
                     'Analisamos o documento apresentado e, pelas datas informadas, não conseguimos dar continuidade à solicitação de exceção. Seguem valendo as regras da sua tarifa.';
-                if (!atOk)
-                    r.motivos.push(
-                        'A data do atestado (' +
-                            br(atd) +
-                            ') deve coincidir com a data do voo (' +
-                            br(voo) +
-                            '), com no máximo ' +
-                            JANELA_DIAS +
-                            ' dias de diferença. Ela ' +
-                            (distA < 0
-                                ? 'é ' + plural(-distA, 'dia', 'dias') + ' anterior ao voo'
-                                : 'é ' + plural(distA, 'dia', 'dias') + ' posterior ao voo') +
-                            ', fora do limite.'
-                    );
+                if (!atOk) r.motivos.push(msgAt);
                 if (!dentro)
                     r.motivos.push(
                         'A exceção grave só pode ser solicitada até ' +
-                            JANELA_DIAS +
-                            ' dias antes ou depois do voo. O contato (' +
+                            PRAZO_GRAVE_DEPOIS +
+                            ' dias depois do voo (limite: ' +
+                            br(somaDias(voo, PRAZO_GRAVE_DEPOIS)) +
+                            '). O contato (' +
                             br(contato) +
                             ') ' +
                             quando +
@@ -451,7 +523,7 @@
                     );
                 r.motivos.push('Por isso a exceção grave é rejeitada.');
                 r.info.push(
-                    'Atestado enquadrado como ' +
+                    'Documento enquadrado como ' +
                         lista(
                             graves.map(function (g) {
                                 return g[2];
@@ -461,28 +533,26 @@
                 );
                 return r;
             }
-            r.reembolso = 'Reembolso integral.';
-            var ini = somaDias(contato, -JANELA_DIAS),
-                fim = somaDias(contato, JANELA_DIAS);
+            var limite30 = somaDias(voo, PRAZO_GRAVE_DEPOIS);
+            r.reembolso = 'Reembolso integral, solicitado em até ' + PRAZO_GRAVE_DEPOIS + ' dias após o voo (até ' + br(limite30) + ').';
+            var ini = somaDias(voo, -JANELA_DIAS),
+                fim = somaDias(voo, JANELA_DIAS);
             r.janela = true;
             r.remarcacao =
-                'Remarcação sem custo (sem multa e sem diferença tarifária), desde que a nova data fique entre ' +
+                'Remarcação sem custo (sem multa e sem diferença tarifária), desde que a nova passagem seja entre ' +
                 br(ini) +
                 ' e ' +
                 br(fim) +
                 ' (' +
                 JANELA_DIAS +
-                ' dias antes ou depois da data do contato). Fora desse período: sem multa, mas com eventual diferença tarifária.';
+                ' dias antes ou depois da data do voo). Fora desse período: sem multa, mas pagando a diferença tarifária, desde que a remarcação seja feita em até ' +
+                PRAZO_GRAVE_DEPOIS +
+                ' dias após o voo (até ' +
+                br(limite30) +
+                ').';
+            if (infoOk) r.motivos.push(infoOk);
             r.motivos.push(
-                'A data do atestado (' +
-                    br(atd) +
-                    ') e o contato (' +
-                    br(contato) +
-                    ') estão dentro de ' +
-                    JANELA_DIAS +
-                    ' dias antes ou depois do voo (' +
-                    br(voo) +
-                    ').'
+                'O contato (' + br(contato) + ') ' + quando + ' (' + br(voo) + '), dentro do prazo de ' + PRAZO_GRAVE_DEPOIS + ' dias após o voo.'
             );
         } else {
             if (atd && voo) {
@@ -710,7 +780,11 @@
                     br(deIso(S.contato)) +
                     (S.hcont ? ' ' + S.hcont : '') +
                     ' ' +
-                    (naoAplica('dias') ? '' : '| Afastamento: ' + plural(parseInt(S.dias, 10), 'dia', 'dias'))
+                    (S.motivo === 'internacao'
+                        ? '| ' + (S.semAlta || !S.alta ? 'Sem data de alta (segue internado)' : 'Alta: ' + br(deIso(S.alta)))
+                        : naoAplica('dias')
+                          ? ''
+                          : '| Afastamento: ' + plural(parseInt(S.dias, 10), 'dia', 'dias'))
             );
         }
         r.motivos.forEach(function (m) {
@@ -1112,6 +1186,15 @@
         PDFJS_WORKER: PDFJS_WORKER
     };
     window.__atestadosExtrair = extrair;
+    window.__atestadosResultado = function (est) {
+        var antes = S;
+        S = Object.assign({ dados: {}, par: null, pax: 'sim', hvoo: '', hcont: '', dias: '', alta: '', semAlta: false }, est);
+        try {
+            return resultado();
+        } finally {
+            S = antes;
+        }
+    };
     var MAX_MB = 10,
         TIPOS = /^(image\/(png|jpe?g|webp|heic|heif)|application\/pdf)$/i;
     function telaArq(card) {
@@ -1379,13 +1462,35 @@
             f.appendChild(g);
             return i;
         }
-        var diasNa = naoAplica('dias');
+        var diasNa = naoAplica('dias'),
+            intern = S.motivo === 'internacao';
         campo('atDt', '4.1 ' + (varia().data || 'Qual é a data do atestado?'), 'date', 'atDate');
         campo('atVoo', '4.2 Qual é a data do voo?', 'date', 'voo');
         if (!eGrave()) campo('atHVoo', 'Horário do voo', 'time', 'hvoo');
         campo('atCont', 'Data do contato', 'date', 'contato');
         if (!eGrave()) campo('atHCont', 'Horário do contato', 'time', 'hcont');
-        if (diasNa) {
+        if (intern) {
+            var inAlta = campo('atAlta', '4.3 Qual é a data da alta hospitalar?', 'date', 'alta');
+            inAlta.disabled = !!S.semAlta;
+            var gs = $('div', 'at-campo at-campo--na'),
+                ls = $('label', 'at-check'),
+                ck = $('input');
+            ck.type = 'checkbox';
+            ck.checked = !!S.semAlta;
+            ck.addEventListener('change', function () {
+                S.semAlta = ck.checked;
+                if (ck.checked) {
+                    S.alta = '';
+                    inAlta.value = '';
+                }
+                inAlta.disabled = ck.checked;
+                validar();
+            });
+            ls.appendChild(ck);
+            ls.appendChild($('span', null, ' O documento não informa a alta (o paciente ainda está internado)'));
+            gs.appendChild(ls);
+            f.appendChild(gs);
+        } else if (diasNa) {
             var g = $('div', 'at-campo at-campo--na');
             g.appendChild($('label', null, '4.3 ' + (varia().dias || 'Quantos dias de afastamento?')));
             g.appendChild($('span', 'at-na', 'N/A'));
@@ -1420,10 +1525,11 @@
                 msg = '',
                 hv = dh(S.voo, S.hvoo),
                 hc = dh(S.contato, S.hcont);
-            var okDias = diasNa || (isFinite(d) && d >= 1),
+            var okDias = diasNa || intern || (isFinite(d) && d >= 1),
                 okHora = eGrave() || (!diasNa && isFinite(d) && d > AFAST_LONGO) || (hv && hc);
-            if (!diasNa && isFinite(d) && d < 1) msg = 'Informe pelo menos 1 dia de afastamento.';
-            bProx.disabled = !(a && v && c && okHora && okDias);
+            if (intern && deIso(S.alta) && a && deIso(S.alta) < a) msg = 'A alta não pode ser anterior à data da internação.';
+            else if (!diasNa && !intern && isFinite(d) && d < 1) msg = 'Informe pelo menos 1 dia de afastamento.';
+            bProx.disabled = !(a && v && c && okHora && okDias && (!intern || S.semAlta || deIso(S.alta)) && !msg);
             erro.textContent = msg;
         }
         validar();
