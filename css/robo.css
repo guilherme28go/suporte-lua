@@ -2068,3 +2068,55 @@ body.rb-picando * {
         transition: none;
     }
 }
+
+/* check-list acoplado ao Robô */
+.rb-ck {
+    position: relative;
+}
+.rb-ck[hidden] {
+    display: none;
+}
+.rb-ck-n {
+    position: absolute;
+    top: -5px;
+    right: -5px;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: #ef4444;
+    border: 2px solid var(--rb-i, #1b0088);
+    color: #fff;
+    font-size: 0.62rem;
+    font-weight: 800;
+    line-height: 14px;
+    text-align: center;
+}
+.rb-ck-n[hidden] {
+    display: none;
+}
+
+/* conversa anterior (histórico) */
+.rb-m--velha {
+    opacity: 0.62;
+}
+.rb-sep {
+    margin: 6px 0 10px;
+    text-align: center;
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--rb-mut, #7a6fa8);
+}
+.rb-sep::before,
+.rb-sep::after {
+    content: '';
+    display: inline-block;
+    width: 22%;
+    height: 1px;
+    margin: 0 8px;
+    vertical-align: middle;
+    background: currentColor;
+    opacity: 0.35;
+}

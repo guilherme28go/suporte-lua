@@ -1,20 +1,18 @@
 /* Check-list flutuante */
-.cl-win,
-.cl-fab {
+.cl-win {
     --cl-i8: var(--indigo-800, #3730a3);
     --cl-i6: var(--indigo-600, #4f46e5);
     --cl-i2: var(--indigo-200, #c7d2fe);
     --cl-i5: var(--indigo-50, #eef2ff);
 }
 .cl-win[hidden],
-.cl-fab[hidden],
 .cl-win [hidden] {
     display: none !important;
 }
 .cl-win {
     position: fixed;
     right: 16px;
-    bottom: 84px;
+    bottom: 16px;
     z-index: 935;
     display: flex;
     flex-direction: column;
@@ -381,42 +379,7 @@
 .cl-op input {
     accent-color: var(--cl-i6);
 }
-.cl-fab {
-    position: fixed;
-    right: 20px;
-    bottom: 84px;
-    z-index: 935;
-    display: grid;
-    place-items: center;
-    width: 46px;
-    height: 46px;
-    border: 0;
-    border-radius: 50%;
-    background: linear-gradient(135deg, var(--cl-i8), var(--cl-i6));
-    color: #fff;
-    box-shadow: 0 8px 22px rgba(55, 48, 163, 0.4);
-    cursor: pointer;
-}
-.cl-fab:hover {
-    transform: translateY(-1px);
-}
-.cl-fab-n {
-    position: absolute;
-    top: -4px;
-    right: -4px;
-    min-width: 20px;
-    height: 20px;
-    padding: 0 5px;
-    border-radius: 999px;
-    background: #ef4444;
-    border: 2px solid #fff;
-    font-size: 0.68rem;
-    font-weight: 800;
-    line-height: 16px;
-    text-align: center;
-}
 .cl-win button:focus-visible,
-.cl-fab:focus-visible,
 .cl-win input:focus-visible,
 .cl-win select:focus-visible {
     outline: 3px solid #f59e0b;
@@ -438,10 +401,6 @@
     .cl-largo {
         display: none;
     }
-    .cl-fab {
-        right: 14px;
-        bottom: 84px;
-    }
 }
 @media (prefers-reduced-motion: reduce) {
     .cl-prog span {
@@ -458,4 +417,11 @@
 .gp-check-cartao p {
     flex: 1 1 220px;
     margin: 0;
+}
+
+/* ao lado do painel do Robô (telas largas) */
+@media (min-width: 900px) {
+    .cl-win {
+        right: 444px;
+    }
 }
