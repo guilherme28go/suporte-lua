@@ -170,7 +170,6 @@
         selItem = '',
         selTop = '',
         win = null,
-        fab = null,
         corpo = null,
         lista = null,
         cont = null,
@@ -362,18 +361,6 @@
         dl.appendChild(d);
         dl.appendChild(el('span', null, 'Zerar as marcações todo dia'));
         rod.appendChild(dl);
-        var dl2 = el('label', 'cl-op'),
-            d2 = el('input');
-        d2.type = 'checkbox';
-        d2.checked = ui.fab;
-        d2.addEventListener('change', function () {
-            ui.fab = d2.checked;
-            gravarUI();
-            atualizarFab();
-        });
-        dl2.appendChild(d2);
-        dl2.appendChild(el('span', null, 'Mostrar o botão flutuante'));
-        rod.appendChild(dl2);
         corpo.appendChild(rod);
         win.appendChild(corpo);
         document.body.appendChild(win);
@@ -398,34 +385,11 @@
         return b;
     }
 
-    /* ---------- botão flutuante ---------- */
-    function montarFab() {
-        if (fab) return;
-        fab = el('button', 'cl-fab');
-        fab.type = 'button';
-        fab.setAttribute('aria-label', 'Abrir o check-list');
-        fab.title = 'Check-list';
-        fab.appendChild(ic('list-checks'));
-        fab.appendChild(el('span', 'cl-fab-n'));
-        fab.addEventListener('click', function () {
-            alternar();
-        });
-        document.body.appendChild(fab);
-    }
+    /* ---------- aviso para o Robô (o botão fica dentro do painel do Robô) ---------- */
     function atualizarFab() {
-        var ok = liberado();
-        if (!ok && !fab) return;
-        montarFab();
-        var r = resumo(),
-            pend = r.total - r.feitos;
-        fab.hidden = !ok || !ui.fab || (ui.aberta && !ui.min);
-        var n = fab.querySelector('.cl-fab-n');
-        n.textContent = pend > 0 ? (pend > 99 ? '99+' : String(pend)) : '';
-        n.hidden = pend <= 0;
-        fab.setAttribute(
-            'aria-label',
-            'Abrir o check-list' + (r.total ? ' (' + pend + (pend === 1 ? ' pendente)' : ' pendentes)') : '')
-        );
+        try {
+            document.dispatchEvent(new CustomEvent('portal:checklist'));
+        } catch (e) {}
     }
 
     /* ---------- abrir / fechar ---------- */
@@ -448,10 +412,6 @@
         gravarUI();
         if (win) win.hidden = true;
         atualizarFab();
-        if (fab && !fab.hidden)
-            try {
-                fab.focus({ preventScroll: true });
-            } catch (e) {}
     }
     function alternar() {
         if (ui.aberta && !ui.min) fechar();
@@ -951,6 +911,7 @@
         fechar: fechar,
         alternar: alternar,
         resumo: resumo,
+        liberado: liberado,
         aberta: function () {
             return !!(win && !win.hidden);
         }

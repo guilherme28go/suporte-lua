@@ -345,11 +345,15 @@
         desenhaAtivas();
         corpo.appendChild(boxAt);
         corpo.appendChild(el('h4', null, 'Aplicar restrição'));
+        var grade = el('div', 'dev-restr-grade');
+        corpo.appendChild(grade);
         var cks = TIPOS_RESTR.map(function (t) {
             var c = C.caixa(t[1], false);
             c.n.title = t[2];
-            corpo.appendChild(c.n);
-            corpo.appendChild(el('small', 'ger-hint dev-restr-ajuda', t[2]));
+            var op = el('div', 'dev-restr-op');
+            op.appendChild(c.n);
+            op.appendChild(el('small', 'ger-hint dev-restr-ajuda', t[2]));
+            grade.appendChild(op);
             return c;
         });
         var dur = C.seletor(

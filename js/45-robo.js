@@ -20,7 +20,8 @@
             IA_INTERVALO_MS: 4000,
             IA_TIMEOUT_MS: 28000,
             IA_MAX_CTX: 4,
-            IA_MAX_RESP: 1200
+            IA_MAX_RESP: 1200,
+            IA_VERIFICAR: true
         },
         (window.PORTAL_CONFIG && window.PORTAL_CONFIG.ROBO) || {}
     );
@@ -1354,6 +1355,10 @@
     function mostrarEntrada(e, alt, incerto, prefixo, proc, nota) {
         ctx.ult = e;
         ULT.e = e;
+        if (e && e.tipo !== 'guia' && !incerto) {
+            RM('uso', e);
+            RM('registrar', 'robo', 'Mostrei ' + (ROT[e.tipo] || e.tipo) + ': ' + e.titulo);
+        }
         var bts = [],
             ab = ABAS[e.tab] || '';
         var t =
@@ -2303,6 +2308,155 @@
     }
     window.RoboModeracao = { ofensivo: ofensivo, gritando: gritando, suavizar: tirarCaixaAlta };
 
+
+    /* ---------- memória por agente (js/51-robo-memoria.js): nada aqui pode quebrar o robô ---------- */
+    function RM(fn) {
+        try {
+            var m = window.RoboMemoria;
+            if (m && typeof m[fn] === 'function') return m[fn].apply(m, [].slice.call(arguments, 1));
+        } catch (e) {}
+        return undefined;
+    }
+    function chaveE(e) {
+        return e ? e.tipo + '|' + e.titulo : '';
+    }
+    /* desempata itens com a mesma nota usando o que esta pessoa costuma usar e o que ela já escolheu antes */
+    function reordenarPorUso(hits, bruto) {
+        try {
+            if (!hits || hits.length < 2) return hits;
+            var ant = RM('escolhaAnterior', bruto);
+            if (ant) {
+                for (var i = 1; i < Math.min(hits.length, 6); i++)
+                    if (hits[i].e.titulo === ant.t && hits[i].e.tipo === ant.tp && hits[0].s - hits[i].s < 0.35) {
+                        var x = hits.splice(i, 1)[0];
+                        hits.unshift(x);
+                        return hits;
+                    }
+            }
+            var p0 = RM('peso', hits[0].e) || 0;
+            for (var j = 1; j < Math.min(hits.length, 4); j++) {
+                var pj = RM('peso', hits[j].e) || 0;
+                if (hits[0].s - hits[j].s < 0.06 && pj > p0 + 1) {
+                    var y = hits.splice(j, 1)[0];
+                    hits.unshift(y);
+                    break;
+                }
+            }
+        } catch (e) {}
+        return hits;
+    }
+    /* itens do portal com nome parecido com o escolhido (a causa de respostas trocadas) */
+    function parecidosDe(e) {
+        var out = [];
+        try {
+            var base = norm(e.titulo)
+                    .split(' ')
+                    .filter(function (w) {
+                        return w.length > 2;
+                    }),
+                k0 = chaveE(e);
+            if (!base.length) return out;
+            varrer().forEach(function (x) {
+                if (!x || !x.titulo || !TIPOS_OK[x.tipo] || x.tipo === 'guia' || chaveE(x) === k0) return;
+                var w = norm(x.titulo)
+                    .split(' ')
+                    .filter(function (a) {
+                        return a.length > 2;
+                    });
+                if (!w.length) return;
+                var comum = w.filter(function (a) {
+                    return base.indexOf(a) >= 0;
+                }).length;
+                if (comum && comum / Math.min(w.length, base.length) >= 0.5 && out.length < 5) out.push(x);
+            });
+        } catch (er) {}
+        return out;
+    }
+    async function perguntarParecidos(bruto, lista, pergunta) {
+        var ops = lista.slice(0, 4);
+        PEND = null;
+        var bts = ops.map(function (e) {
+            return {
+                i: e.tipo === 'script' ? 'message-square-text' : e.tipo === 'telefone' ? 'phone' : 'search',
+                t: cortar(ROT[e.tipo] + ': ' + e.titulo, 42),
+                f: function () {
+                    msg('eu', e.titulo);
+                    RM('escolha', bruto, e);
+                    aprender(bruto, e, []);
+                    mostrarEntrada(e, null, false, '', false, 'Certo, então é este:');
+                }
+            };
+        });
+        return await dizer(
+            pergunta || 'Achei mais de um com nome parecido. Qual deles você quer?',
+            bts
+        );
+    }
+    /* Confirma com a IA antes de entregar: o item certo, ou se há itens de nome parecido que precisam de uma pergunta.
+       Devolve true se já respondeu; false se a IA não pôde ajudar (aí vale a resposta local de sempre). */
+    async function conferir(bruto, hits, top, alts, proc, nota) {
+        try {
+            if (CFG.IA_VERIFICAR === false || !top || !TIPOS_OK[top.e.tipo] || top.e.tipo === 'guia') return false;
+            if (CFG.IA_ATIVA === false || P.iaOff || !agente() || !banco()) return false;
+            var par = parecidosDe(top.e),
+                nt = norm(top.e.titulo),
+                exato = top.s >= 0.95 && !top.faltou.length && nt && (' ' + norm(bruto) + ' ').indexOf(' ' + nt + ' ') >= 0;
+            if (exato && !par.length) return false;
+            var extra = { verificar: true, sugerido: lim(top.e.titulo, 100), tipo_sugerido: top.e.tipo };
+            if (par.length)
+                extra.parecidos = par.map(function (x) {
+                    return lim(x.titulo, 60);
+                });
+            var ant = RM('escolhaAnterior', bruto);
+            if (ant) extra.escolha_anterior = ant.t;
+            var ia = await comPensando(entenderIA(bruto, hits, 2, extra));
+            if (!ia || ia.erro) return false;
+            var kTop = chaveE(top.e),
+                kEsc = ia.esc ? chaveE(ia.esc.e) : '',
+                lista = [top.e].concat(
+                    par.map(function (x) {
+                        return x;
+                    })
+                );
+            if (ia.ambiguo && par.length && ia.conf < 0.9) {
+                await perguntarParecidos(bruto, lista, ia.pergunta);
+                return true;
+            }
+            if (ia.esc && kEsc !== kTop && ia.conf >= 0.7) {
+                aprender(bruto, ia.esc.e, ia.sins);
+                await mostrarEntrada(
+                    ia.esc.e,
+                    (ia.alt || []).concat([top]),
+                    false,
+                    '',
+                    proc,
+                    'Conferi com a IA e este combina melhor com o que você pediu:'
+                );
+                return true;
+            }
+            if (ia.esc && kEsc === kTop && ia.conf >= 0.5 && ia.confere !== false) {
+                aprender(bruto, top.e, ia.sins);
+                await mostrarEntrada(top.e, alts && alts.length ? alts : ia.alt, false, '', proc, nota);
+                return true;
+            }
+            if (par.length) {
+                await perguntarParecidos(bruto, lista, ia.pergunta);
+                return true;
+            }
+            await mostrarEntrada(
+                top.e,
+                alts,
+                true,
+                '',
+                proc,
+                'Não tenho certeza de que é exatamente isso. O mais próximo que encontrei:'
+            );
+            return true;
+        } catch (er) {
+            return false;
+        }
+    }
+
     var HIST = [],
         AUTO = { sinonimos: [], vinculos: [] },
         PEND = null,
@@ -2400,6 +2554,17 @@
         }
     }
 
+    function comMemoria(extra) {
+        try {
+            var m = RM('contexto');
+            if (!m) return extra || null;
+            var o = Object.assign({}, extra || {});
+            o.memoria = m;
+            return o;
+        } catch (e) {
+            return extra || null;
+        }
+    }
     async function entenderIA(bruto, hits, fase, extra) {
         if (CFG.IA_ATIVA === false || P.iaOff || !agente() || !banco()) return { erro: 'sem_ia' };
         if (ofensivo(bruto) || SENSIVEL.test(bruto)) return { erro: 'proibido' };
@@ -2435,7 +2600,7 @@
                 texto: lim(bruto, 300),
                 fase: fase,
                 candidatos: cands,
-                extra: extra || null,
+                extra: comMemoria(extra),
                 historico: HIST.slice(-3),
                 ultimo_item: ctx.ult ? lim(ctx.ult.titulo, 80) : ''
             });
@@ -2501,6 +2666,7 @@
                 .filter(Boolean)
                 .slice(0, 4),
             confere: o.confere !== false,
+            ambiguo: o.ambiguo === true,
             podeResponder: !!o.pode_responder,
             fora: o.fora_escopo === true
         };
@@ -2589,7 +2755,10 @@
         msg('eu', h.e.titulo);
         if (p) {
             var ia = await comPensando(entenderIA(p.bruto, [h], 3, { escolhido: lim(h.e.titulo, 100) }));
-            if (ia.erro || ia.confere !== false) aprender(p.bruto, h.e, ia && ia.sins);
+            if (ia.erro || ia.confere !== false) {
+                aprender(p.bruto, h.e, ia && ia.sins);
+                RM('escolha', p.bruto, h.e);
+            }
             else {
                 return await dizer('A IA acha que não é bem isso. Pode descrever de outro jeito?');
             }
@@ -2714,7 +2883,10 @@
         }
         ultima = { q: q, t: Date.now() };
         ctx.q = bruto;
-        if (!ofensivo(bruto)) HIST.push(lim(bruto, 120));
+        if (!ofensivo(bruto)) {
+            HIST.push(lim(bruto, 120));
+            RM('registrar', 'eu', bruto);
+        }
         if (HIST.length > 6) HIST.shift();
         ckAtual = chaveDe(bruto);
         ocupado = true;
@@ -2911,7 +3083,7 @@
                 return await listarTipo(apenas);
             }
             if (A.tipo && LISTA.test(q) && A.cont.length === 0) return await listarTipo(A.tipo);
-            var hits = buscar(C.t, A),
+            var hits = reordenarPorUso(buscar(C.t, A), bruto),
                 top = hits[0],
                 proc = PROC.test(q);
             ULT = { bruto: bruto, hits: hits, e: null };
@@ -2954,6 +3126,20 @@
 
             if (proc && top && !gen && top.s >= 0.35 && temTipo) {
                 var tf = top;
+                if (
+                    tf.s >= 0.5 &&
+                    (await conferir(
+                        bruto,
+                        hits,
+                        tf,
+                        hits.filter(function (h) {
+                            return h !== tf && h.s >= Math.max(0.3, tf.s * 0.6);
+                        }),
+                        true,
+                        notaIncerta
+                    ))
+                )
+                    return;
                 return await mostrarEntrada(
                     tf.e,
                     hits.filter(function (h) {
@@ -2966,7 +3152,10 @@
                 );
             }
 
-            if (forte && !gen && !proc) return await mostrarEntrada(top.e, altDe(top), false, '', false);
+            if (forte && !gen && !proc) {
+                if (await conferir(bruto, hits, top, altDe(top), false, '')) return;
+                return await mostrarEntrada(top.e, altDe(top), false, '', false);
+            }
 
             if (A.cont.length || A.tipo || !top) {
                 if (!gen && (await fase2(bruto, C, A, hits, notaIncerta))) return;
@@ -3012,6 +3201,30 @@
     function montarMenu() {
         menu.textContent = '';
         menu.appendChild(menuItem('Meu progresso', progresso, 'chart-column'));
+        if (agente() && window.RoboMemoria) {
+            menu.appendChild(
+                menuItem(
+                    'O que o robô aprendeu sobre mim',
+                    function () {
+                        dizer(RM('resumo') || 'Ainda estou conhecendo você.', [
+                            {
+                                i: 'trash-2',
+                                t: 'Apagar histórico e memória',
+                                f: async function () {
+                                    var ok = await window.PortalDialogo.confirmar(
+                                        'Apagar o histórico de mensagens e tudo que o robô aprendeu sobre você?\n\nIsso não pode ser desfeito.'
+                                    );
+                                    if (!ok) return;
+                                    await RM('esquecer');
+                                    dizer('Pronto, apaguei o seu histórico e a sua memória. Começamos do zero.');
+                                }
+                            }
+                        ]);
+                    },
+                    'user-round'
+                )
+            );
+        }
         menu.appendChild(
             menuItem(
                 'O que o robô sabe fazer',
@@ -3146,6 +3359,38 @@
         );
     }
     var aberto = false;
+    /* mostra a conversa anterior desta conta (sem refazer nada) e alimenta o contexto de "e o outro?" */
+    async function restaurarHistorico() {
+        try {
+            if (!window.RoboMemoria || !agente()) return null;
+            await Promise.race([
+                RM('carregar'),
+                new Promise(function (ok) {
+                    setTimeout(ok, 2500);
+                })
+            ]);
+            var h = (RM('historico', 8) || []).filter(function (x) {
+                return x && x.t;
+            });
+            if (!h.length) return null;
+            var ult = '';
+            h.forEach(function (x) {
+                var t = msg(x.p === 'robo' ? 'robo' : 'eu', x.t);
+                try {
+                    t.closest('.rb-m').classList.add('rb-m--velha');
+                } catch (e) {}
+                if (x.p === 'eu' && !ofensivo(x.t) && HIST.indexOf(x.t) < 0) HIST.push(lim(x.t, 120));
+                var m = /^Mostrei [^:]+: (.+)$/.exec(x.t);
+                if (m && Date.now() - (x.d || 0) < 86400000 * 3) ult = m[1];
+            });
+            while (HIST.length > 6) HIST.shift();
+            msgs.appendChild(el('div', 'rb-sep', 'Conversa anterior acima'));
+            msgs.scrollTop = msgs.scrollHeight;
+            return { ult: ult };
+        } catch (e) {
+            return null;
+        }
+    }
     function abrir() {
         carregarP();
         P.visitas++;
@@ -3156,11 +3401,17 @@
         if (dot) dot.hidden = true;
         montarMenu();
         atualizarTopo();
+        atualizarCk();
         setTimeout(ajustarFita, 30);
         if (!msgs.children.length) {
             var a = agente();
             (async function () {
+                var velha = await restaurarHistorico();
                 await dizer(P.intro ? falar('volta') : falar('oi'));
+                if (velha && velha.ult)
+                    await dizer(
+                        'Da última vez você estava com: ' + velha.ult + '. Se quiser continuar, é só falar.'
+                    );
                 if (!P.intro) {
                     await dizer(falar('intro'));
                     if (!a)
@@ -3221,6 +3472,27 @@
         menu.hidden = true;
         fab.hidden = false;
     }
+    var ckBtn = null,
+        ckN = null;
+    function atualizarCk() {
+        if (!ckBtn) return;
+        var C = window.PortalChecklist,
+            ok = !!(C && C.liberado && C.liberado());
+        ckBtn.hidden = !ok;
+        if (!ok) return;
+        var r = C.resumo(),
+            pend = Math.max(0, (r.total || 0) - (r.feitos || 0));
+        ckN.textContent = pend > 99 ? '99+' : String(pend);
+        ckN.hidden = pend <= 0;
+        ckBtn.setAttribute(
+            'aria-label',
+            'Check-list' + (r.total ? ' (' + pend + (pend === 1 ? ' pendente)' : ' pendentes)') : '')
+        );
+    }
+    d.addEventListener('portal:checklist', atualizarCk);
+    d.addEventListener('suporteLua:auth', function () {
+        setTimeout(atualizarCk, 400);
+    });
     function montar() {
         fab = el('button', 'rb-fab');
         fab.type = 'button';
@@ -3263,6 +3535,20 @@
         xb.type = 'button';
         xb.setAttribute('aria-label', 'Fechar o robô');
         xb.addEventListener('click', fechar);
+        ckBtn = comIcone('button', 'rb-x rb-ck', 'list-checks');
+        ckBtn.type = 'button';
+        ckBtn.hidden = true;
+        ckBtn.title = 'Check-list';
+        ckN = el('b', 'rb-ck-n');
+        ckN.hidden = true;
+        ckBtn.appendChild(ckN);
+        ckBtn.addEventListener('click', function () {
+            var C = window.PortalChecklist;
+            if (!C) return;
+            if (window.innerWidth <= 700) fechar();
+            C.alternar();
+        });
+        topo.appendChild(ckBtn);
         topo.appendChild(mb);
         topo.appendChild(xb);
         menu = el('div', 'rb-menu');
@@ -6520,6 +6806,7 @@
             k = 'c|' + ckAtual + '|' + alvo;
         if (jaReg[k]) return;
         jaReg[k] = 1;
+        RM('escolha', ULT.bruto || ckAtual, e);
         var m = (APR.cliq[ckAtual] = APR.cliq[ckAtual] || {});
         m[alvo] = (m[alvo] || 0) + 1;
         rpc('robo_clique_registrar', { p_chave: ckAtual, p_alvo: alvo });
