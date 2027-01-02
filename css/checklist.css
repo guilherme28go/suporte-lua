@@ -1,12 +1,14 @@
 /* Check-list flutuante */
-.cl-win {
+.cl-win,
+.cl-host-card,
+.gp-check {
     --cl-i8: var(--indigo-800, #3730a3);
     --cl-i6: var(--indigo-600, #4f46e5);
     --cl-i2: var(--indigo-200, #c7d2fe);
     --cl-i5: var(--indigo-50, #eef2ff);
 }
 .cl-win[hidden],
-.cl-win [hidden] {
+.cl-body [hidden] {
     display: none !important;
 }
 .cl-win {
@@ -425,3 +427,65 @@
         right: 444px;
     }
 }
+
+/* alternar onde o check-list aparece */
+.cl-modos {
+    display: flex;
+    gap: 4px;
+    padding: 3px;
+    border-radius: 12px;
+    background: var(--cl-i5);
+    flex: none;
+}
+.cl-modo {
+    flex: 1 1 0;
+    min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 7px 8px;
+    border: 0;
+    border-radius: 9px;
+    background: transparent;
+    color: var(--cl-i8);
+    font: inherit;
+    font-size: 0.8rem;
+    font-weight: 700;
+    cursor: pointer;
+}
+.cl-modo.is-on {
+    background: #fff;
+    box-shadow: 0 1px 4px rgba(55, 48, 163, 0.18);
+}
+.cl-modo:focus-visible {
+    outline: 2px solid var(--cl-i6);
+    outline-offset: 1px;
+}
+.cl-host-card[hidden] {
+    display: none;
+}
+/* check-list como cartão (Anotações) ou seção (Gerência): ocupa a largura toda, sem rolagem própria */
+.cl-slot .cl-body,
+.gp-check-slot .cl-body {
+    padding: 0;
+    overflow: visible;
+}
+.cl-slot .cl-lista,
+.gp-check-slot .cl-lista {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+    align-items: start;
+}
+.cl-stub {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+}
+.cl-stub p {
+    flex: 1 1 220px;
+    margin: 0;
+    font-size: 0.88rem;
+}
+.cl-slot .cl-vazio, .gp-check-slot .cl-vazio { grid-column: 1 / -1; }
