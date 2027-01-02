@@ -195,25 +195,18 @@
         t.appendChild(el('small', 'gp-cont', r.total ? r.feitos + '/' + r.total : ''));
         h.appendChild(t);
         sec.appendChild(h);
-        var box = el('div', 'gp-check-cartao');
-        box.appendChild(
-            el(
-                'p',
-                'ger-hint',
-                r.total
-                    ? 'Seu check-list agora fica numa caixa flutuante: arraste, minimize e use tópicos para organizar. Você tem ' +
-                          (r.total - r.feitos) +
-                          ' pendente(s)' +
-                          (r.topicos ? ' em ' + r.topicos + ' tópico(s).' : '.')
-                    : 'Seu check-list agora fica numa caixa flutuante que acompanha você pelo portal. Abra, crie tópicos e adicione as tarefas que quer acompanhar.'
-            )
-        );
-        box.appendChild(
-            btn('Abrir caixa flutuante', 'list-checks', function () {
-                if (window.PortalChecklist) window.PortalChecklist.abrir();
-            }, 'btn btn--primary btn--sm')
-        );
+        var box = el('div', 'gp-check-slot');
         sec.appendChild(box);
+        /* o check-list em si é montado por js/50-checklist.js (janela, Anotações ou aqui) */
+        setTimeout(function () {
+            if (window.PortalChecklist && window.PortalChecklist.hospedar) window.PortalChecklist.hospedar('gerencia', box);
+            else
+                box.appendChild(
+                    btn('Abrir caixa flutuante', 'list-checks', function () {
+                        if (window.PortalChecklist) window.PortalChecklist.abrir();
+                    }, 'btn btn--primary btn--sm')
+                );
+        }, 0);
         return sec;
     }
     function secaoUso() {

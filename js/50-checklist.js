@@ -144,7 +144,7 @@
     }
 
     /* ---------- estado da tela (só neste aparelho) ---------- */
-    var ui = { aberta: false, min: false, largo: false, fab: true, x: null, y: null };
+    var ui = { aberta: false, min: false, largo: false, fab: true, x: null, y: null, modo: 'janela' };
     function lerUI() {
         try {
             var o = JSON.parse(localStorage.getItem(UIKEY) || 'null');
@@ -155,7 +155,8 @@
                     largo: !!o.largo,
                     fab: o.fab !== false,
                     x: typeof o.x === 'number' ? o.x : null,
-                    y: typeof o.y === 'number' ? o.y : null
+                    y: typeof o.y === 'number' ? o.y : null,
+                    modo: o.modo === 'painel' || o.modo === 'gerencia' ? o.modo : 'janela'
                 };
         } catch (e) {}
     }
@@ -178,8 +179,17 @@
         inpAdd = null,
         chkDiario = null,
         filtrosEl = null,
+        modosEl = null,
+        hostP = null,
+        hosts = [],
         ultimoTopAdd = '';
 
+    var MODOS = [
+        ['janela', 'Janela', 'monitor', 'Janela flutuante que acompanha você pelo portal'],
+        ['painel', 'Anotações', 'notebook-pen', 'Cartão no painel de Anotações'],
+        ['gerencia', 'Gerência', 'shield-check', 'Visualização no painel de Gerência']
+    ];
+    var NOME_MODO = { janela: 'janela flutuante', painel: 'painel de Anotações', gerencia: 'painel de Gerência' };
     function liberado() {
         return !!window.suporteLuaAdmin;
     }
@@ -234,6 +244,22 @@
         win.appendChild(head);
 
         corpo = el('div', 'cl-body');
+        modosEl = el('div', 'cl-modos');
+        modosEl.setAttribute('role', 'group');
+        modosEl.setAttribute('aria-label', 'Onde mostrar o check-list');
+        MODOS.forEach(function (m) {
+            var b = el('button', 'cl-modo');
+            b.type = 'button';
+            b.dataset.m = m[0];
+            b.title = m[3];
+            b.appendChild(ic(m[2]));
+            b.appendChild(el('span', null, m[1]));
+            b.addEventListener('click', function () {
+                definirModo(m[0]);
+            });
+            modosEl.appendChild(b);
+        });
+        corpo.appendChild(modosEl);
         barra = el('div', 'cl-prog');
         barra.setAttribute('role', 'progressbar');
         barra.setAttribute('aria-valuemin', '0');
@@ -364,6 +390,7 @@
         corpo.appendChild(rod);
         win.appendChild(corpo);
         document.body.appendChild(win);
+        criarHostPainel();
 
         win.addEventListener('keydown', function (e) {
             if (e.key === 'Escape' && !e.defaultPrevented) {
@@ -375,6 +402,126 @@
         window.addEventListener('resize', function () {
             aplicarLayout();
         });
+    }
+    /* ---------- onde o check-list aparece: janela, cartão em Anotações ou painel de Gerência ---------- */
+    function criarHostPainel() {
+        var pn = document.getElementById('anotacoes');
+        if (!pn || hostP) return;
+        hostP = el('section', 'notes-card cl-host-card');
+        hostP.setAttribute('data-cl-host', '1');
+        var h = el('h3', 'notes-title');
+        h.appendChild(ic('list-checks'));
+        h.appendChild(el('span', null, 'Check-list'));
+        hostP.appendChild(h);
+        var slot = el('div', 'cl-slot');
+        hostP.appendChild(slot);
+        var ant = [].slice.call(pn.querySelectorAll('.notes-card')).pop();
+        if (ant && ant.parentNode === pn) pn.insertBefore(hostP, ant.nextSibling);
+        else pn.appendChild(hostP);
+        hosts.push({ nome: 'painel', node: slot });
+    }
+    function hospedar(nome, node) {
+        if (!node) return;
+        hosts = hosts.filter(function (h) {
+            return h.node !== node && h.node.isConnected;
+        });
+        hosts.push({ nome: nome, node: node });
+        if (!liberado()) {
+            node.textContent = '';
+            return;
+        }
+        montar();
+        renderHosts();
+        desenhar();
+    }
+    function stub(nome) {
+        var d = el('div', 'cl-stub'),
+            r = resumo();
+        d.appendChild(
+            el(
+                'p',
+                null,
+                'O check-list está em ' + NOME_MODO[ui.modo] + '.' + (r.total ? ' ' + r.feitos + '/' + r.total + ' feitos.' : '')
+            )
+        );
+        d.appendChild(
+            textoBtn(nome === 'painel' ? 'Ver aqui, nas Anotações' : 'Ver aqui, na Gerência', 'list-checks', function () {
+                definirModo(nome);
+            })
+        );
+        if (ui.modo === 'janela')
+            d.appendChild(
+                textoBtn(ui.aberta ? 'Fechar a janela' : 'Abrir a janela', 'monitor', function () {
+                    if (ui.aberta) fechar();
+                    else abrir();
+                })
+            );
+        return d;
+    }
+    function renderHosts() {
+        if (!win || !corpo) return;
+        hosts = hosts.filter(function (h) {
+            return h.node.isConnected;
+        });
+        hosts.forEach(function (h) {
+            h.node.textContent = '';
+        });
+        var alvo = ui.modo === 'janela' ? null : hosts.filter(function (h) {
+            return h.nome === ui.modo;
+        })[0];
+        if (alvo) {
+            alvo.node.appendChild(corpo);
+            win.hidden = true;
+        } else {
+            win.appendChild(corpo);
+            win.hidden = !(ui.modo === 'janela' && ui.aberta && liberado());
+        }
+        hosts.forEach(function (h) {
+            if (!(alvo && alvo === h)) h.node.appendChild(stub(h.nome));
+        });
+        if (hostP) hostP.hidden = !liberado();
+        aplicarLayout();
+    }
+    function irParaHost() {
+        var id = ui.modo === 'painel' ? 'tab-anotacoes' : 'tab-gerencia',
+            t = document.getElementById(id);
+        if (!t) return false;
+        try {
+            t.click();
+        } catch (e) {
+            return false;
+        }
+        setTimeout(function () {
+            var h = hosts.filter(function (x) {
+                return x.nome === ui.modo;
+            })[0];
+            if (h && h.node.isConnected)
+                try {
+                    h.node.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                } catch (e) {}
+        }, 250);
+        return true;
+    }
+    function definirModo(m) {
+        if (m !== 'janela' && m !== 'painel' && m !== 'gerencia') return;
+        montar();
+        ui.modo = m;
+        if (m === 'janela') {
+            ui.aberta = true;
+            ui.min = false;
+        }
+        gravarUI();
+        renderHosts();
+        desenhar();
+        if (m !== 'janela') {
+            var h = hosts.filter(function (x) {
+                return x.nome === m;
+            })[0];
+            if (!h || !h.node.offsetParent) {
+                if (!irParaHost()) definirModo('janela');
+            }
+        }
+        atualizarFab();
     }
     function textoBtn(txt, ico, fn) {
         var b = el('button', 'cl-btn');
@@ -396,11 +543,17 @@
     function abrir() {
         if (!liberado()) return;
         montar();
+        if (ui.modo !== 'janela') {
+            renderHosts();
+            desenhar();
+            if (irParaHost()) return;
+            ui.modo = 'janela';
+            renderHosts();
+        }
         ui.aberta = true;
         ui.min = false;
         gravarUI();
-        win.hidden = false;
-        aplicarLayout();
+        renderHosts();
         desenhar();
         atualizarFab();
         try {
@@ -410,11 +563,18 @@
     function fechar() {
         ui.aberta = false;
         gravarUI();
-        if (win) win.hidden = true;
+        if (win && ui.modo === 'janela') win.hidden = true;
+        hosts.forEach(function (h) {
+            if (h.node.isConnected && ui.modo === 'janela') {
+                h.node.textContent = '';
+                h.node.appendChild(stub(h.nome));
+            }
+        });
         atualizarFab();
     }
     function alternar() {
-        if (ui.aberta && !ui.min) fechar();
+        if (ui.modo !== 'janela') abrir();
+        else if (ui.aberta && !ui.min) fechar();
         else abrir();
     }
 
@@ -438,7 +598,7 @@
             bl.setAttribute('aria-label', bl.title);
             bl.firstChild.firstChild.setAttribute('href', '#i-' + (ui.largo ? 'shrink' : 'expand'));
         }
-        if (corpo) corpo.hidden = !!ui.min;
+        if (corpo) corpo.hidden = ui.modo === 'janela' && !!ui.min;
         if (estreito() || ui.x == null || ui.y == null) {
             win.style.left = win.style.top = '';
             win.classList.remove('is-livre');
@@ -786,7 +946,12 @@
         gravar(c);
     }
     function desenhar() {
-        if (!win) return;
+        if (!win || !corpo) return;
+        [].forEach.call(modosEl.children, function (b) {
+            var on = b.dataset.m === ui.modo;
+            b.classList.toggle('is-on', on);
+            b.setAttribute('aria-pressed', String(on));
+        });
         var c = dados(),
             feitos = c.itens.filter(function (i) {
                 return i.ok;
@@ -882,29 +1047,30 @@
     function sincronizar() {
         if (!liberado()) {
             if (win) win.hidden = true;
+            if (hostP) hostP.hidden = true;
+            hosts.forEach(function (h) {
+                if (h.node.isConnected) h.node.textContent = '';
+            });
             atualizarFab();
             return;
         }
         atualizarFab();
-        if (ui.aberta) {
-            montar();
-            win.hidden = false;
-            aplicarLayout();
-            desenhar();
-        }
+        montar();
+        renderHosts();
+        desenhar();
     }
     document.addEventListener('suporteLua:auth', function () {
         setTimeout(sincronizar, 60);
     });
     P.aoMudar(function () {
         setTimeout(function () {
-            if (win && !win.hidden) desenhar();
+            if (corpo && corpo.isConnected) desenhar();
             atualizarFab();
             document.dispatchEvent(new CustomEvent('portal:checklist'));
         }, 0);
     });
     document.addEventListener('visibilitychange', function () {
-        if (!document.hidden && win && !win.hidden) desenhar();
+        if (!document.hidden && corpo && corpo.isConnected) desenhar();
     });
     window.PortalChecklist = {
         abrir: abrir,
@@ -912,8 +1078,13 @@
         alternar: alternar,
         resumo: resumo,
         liberado: liberado,
+        hospedar: hospedar,
+        modo: function () {
+            return ui.modo;
+        },
+        definirModo: definirModo,
         aberta: function () {
-            return !!(win && !win.hidden);
+            return !!(corpo && corpo.isConnected && (ui.modo !== 'janela' || (win && !win.hidden)));
         }
     };
     setTimeout(sincronizar, 0);
