@@ -1426,6 +1426,28 @@ const RE_VOO_REF = /^[A-Z0-9]{2}\s?\d{1,4}[A-Z]?\s+\d{2}[A-Z]{3}\s+[A-Z]{6}$/;
    Converte para o formato padrão; a data do voo vem de outra linha do histórico ou fica "00SEM" (sem data). */
 /* VIRTUAL COUPON RECORD (VCR): não é histórico. Vira linhas equivalentes (TKNE por cupom + remarks) para o Agente mostrar bilhete, voos e situação dos cupons. */
 let ULT_VCR = null;
+let ULT_ENTRADA = {raw:'', linhas:0};
+/* Aviso "isto não é um histórico de reserva": telas do Sabre que não são histórico (VCR, imagem do bilhete, listas, teletipo) ou texto em que quase nada foi reconhecido */
+function avisoNaoHistorico(raw, nEventos, nIgnoradas, nLinhas){
+  const t = String(raw || '').toUpperCase();
+  let tipo = '', nome = '';
+  if(ULT_VCR || /VIRTUAL COUPON RECORD/.test(t)){ tipo = 'vcr'; nome = 'o registro de cupons do bilhete (VCR)'; }
+  else if(/^\s*TKT-\d{13}/m.test(t) && /TTL NBR OF CPNS|FARE CALC|FORM OF PAYMENT/.test(t)){ tipo = 'tkt'; nome = 'a imagem do bilhete (tela do bilhete emitido)'; }
+  else if(/^\s*HIST\s+\d{13}/m.test(t)){ tipo = 'hist'; nome = 'o histórico do bilhete (cupons), não o da reserva'; }
+  else if(/^\s*(?:AHL|AAH)\s+\d{2}[A-Z]{3}\s+\d{2}:\d{2}\s*GMT/m.test(t)){ tipo = 'tty'; nome = 'uma mensagem de sistema (teletipo WWS)'; }
+  else if(/SAME DAY FLIGHT CHANGE/.test(t)){ tipo = 'sdc'; nome = 'uma lista de mudanças de voo no mesmo dia (relatório)'; }
+  else if(/<\/?HTML>[A-Z]{3}<\/HTML>/.test(t) && nEventos === 0){ tipo = 'itin'; nome = 'uma lista de voos (itinerário/tarifa)'; }
+  else if(nEventos === 0 && nLinhas > 0){ tipo = 'nada'; nome = 'outro tipo de tela'; }
+  else if(nLinhas >= 8 && nIgnoradas / nLinhas >= 0.7){ tipo = 'pouco'; nome = 'outro tipo de tela'; }
+  if(!tipo) return null;
+  const titulo = tipo === 'nada' || tipo === 'pouco' ? 'Isto provavelmente não é um histórico de reserva' : `Isto não é um histórico de reserva: parece ser ${nome}`;
+  const desc = tipo === 'vcr'
+    ? 'O texto colado é o registro de cupons do bilhete (VCR), não o histórico da reserva. O Agente mostra o bilhete e a situação dos cupons, mas não sabe quem alterou a reserva nem o que mudou nela. Para analisar a reserva, cole o histórico completo dela (comando *H no Sabre).'
+    : (tipo === 'nada' || tipo === 'pouco')
+      ? `O Agente não reconheceu ${tipo === 'nada' ? 'nenhuma linha' : 'quase nenhuma linha'} do que foi colado (${nIgnoradas} de ${nLinhas} linhas ficaram de fora). O texto parece ${nome}, ou o histórico foi copiado incompleto. Confira se você colou o histórico da reserva (comando *H no Sabre), com as linhas de assinatura (ex.: HDQ-HDQ-FR HDQ8KBH 0915/27DEC26).`
+      : `O texto colado parece ${nome}. Esse tipo de tela não traz as alterações da reserva (quem mexeu, o quê e quando), então a análise abaixo não é confiável. Para analisar a reserva, cole o histórico completo dela (comando *H no Sabre).`;
+  return {tipo, titulo, desc};
+}
 function converterVCR(txt){
   ULT_VCR = null;
   if(!/VIRTUAL COUPON RECORD/.test(txt)) return txt;
@@ -1459,8 +1481,51 @@ function converterVCR(txt){
   V.forEach(l => { const m = l.match(/^\s*(\d)O?\s+([A-Z0-9]{2})\s+(\d{1,4})\s+([A-Z])\s+(\d{2}[A-Z]{3})\d{2}\s+([A-Z]{6})\s+\S+\s+PREV FLOWN/); if(m) out.push(`A5H  H-VCR CUPOM ${m[1]} JA VOADO: ${m[2]}${m[3]} ${m[4]} ${m[5]} ${m[6].slice(0, 3)}-${m[6].slice(3)}`); });
   return antes.concat(out, depois).join('\n');
 }
+/* Formato com data completa (exportação de outra tela): "R-BOG HDQ 5 RV4 19-12-2026 21:57:00", "XS LA 4908 Y GRU BOG SB 19-12-2026 16:15:00 19-12-2026 20:50:00",
+   "A4S AA TKNE …", "A4G 4276 BOG SS 7D". Converte para o formato padrão do histórico. */
+function converterFormatoDatado(txt){
+  const reR = /^R-[ \t]*(.+?)[ \t]+(\d{2})-(\d{2})-(\d{4})[ \t]+(\d{2}):(\d{2}):\d{2}[ \t]*$/gm;
+  if((txt.match(reR) || []).length < 2) return txt;
+  const MES = ['JAN','FEV','MAR','ABR','MAI','JUN','JUL','AGO','SET','OUT','NOV','DEZ'], MESEN = ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
+  const dm = (d, m) => d + MESEN[+m - 1];
+  const dy = (d, m, y) => d + MESEN[+m - 1] + y.slice(2);
+  const achar = (num, orig) => {
+    let m = txt.match(new RegExp(`(${orig}[A-Z]{3})(?:LA)?${num}[A-Z]?(\\d{2}[A-Z]{3})`)) || txt.match(new RegExp(`([A-Z]{3}[A-Z]{3})(?:LA)?${num}[A-Z]?(\\d{2}[A-Z]{3})`));
+    if(m) return {trecho:m[1], data:m[2]};
+    m = txt.match(new RegExp(`(?<![0-9])${num}[A-Z]?(\\d{2}[A-Z]{3})\\b`));
+    return {trecho:orig + 'XXX', data:m ? m[1] : '00SEM'};
+  };
+  return txt.split('\n').map(l0 => {
+    const l = l0.replace(/[ \t]+$/, '');
+    let m = l.match(/^R-[ \t]*(.+?)[ \t]+(\d{2})-(\d{2})-(\d{4})[ \t]+(\d{2}):(\d{2}):\d{2}$/);
+    if(m){
+      const p = m[1].trim().split(/\s+/), hh = m[5] + m[6], dt = dy(m[2], m[3], m[4]);
+      if(/^(?:X+|NULL)$/.test(p[0]) && p.every(x => /^(?:X+|NULL)$/.test(x))) return `XXXX- XXXX ${hh}/${dt}`;
+      if(p.length === 4 && /^\d$/.test(p[2])) return `${p[0]}- ${p[1]}${p[2]}${p[3]} ${hh}/${dt}`;
+      return `${p[0]}- ${p.slice(1).join('')} ${hh}/${dt}`;
+    }
+    m = l.match(/^(XS|AS|SC|MS)[ \t]+([A-Z0-9]{2})[ \t]+(\d{1,4})[ \t]+([A-Z])[ \t]+([A-Z]{3})[ \t]+([A-Z]{3})[ \t]+([A-Z]{2})[ \t]+(\d{2})-(\d{2})-(\d{4})[ \t]+(\d{2}):(\d{2}):\d{2}[ \t]+(\d{2})-(\d{2})-(\d{4})[ \t]+(\d{2}):(\d{2}):\d{2}$/);
+    if(m){
+      const car = m[2] === 'LA' ? '' : m[2], prox = (m[8] !== m[13] || m[9] !== m[14]) ? '  ' + dm(m[13], m[14]) : '';
+      return `${m[1]}     ${car}${+m[3]}${m[4]} ${dm(m[8], m[9])} ${m[5]}${m[6]} ${m[7]}/${m[7]}1  ${m[11]}${m[12]}  ${m[16]}${m[17]}${prox} /E`;
+    }
+    m = l.match(/^([AX])4([SO])(\*?)[ \t]+AA[ \t]+(.*)$/);
+    if(m) return `${m[1]}4${m[2]}${m[3]}  ${m[2] === 'S' ? 'SSR' : 'OSI'} ${m[4]}`;
+    m = l.match(/^([AX])4G(\*?)[ \t]+(\d{1,4})[ \t]+([A-Z]{3})[ \t]+([A-Z]{2})[ \t]+(\d{1,3}[A-Z])$/);
+    if(m){ const a = achar(m[3], m[4]); return `${m[1]}4G${m[2]}  LA${m[3]} ${a.data} ${a.trecho} ${m[5]}/${m[5]}  ${m[6]} N`; }
+    m = l.match(/^(A5H)[ \t]+H-[ \t]+(.*)$/);
+    if(m) return `A5H  H-${m[2]}`;
+    return l0;
+  }).join('\n');
+}
+
 function normalizarFormatoCompacto(txt){
   if(txt.includes('$')) txt = txt.replace(/\$/g, '¥');
+  txt = converterFormatoDatado(txt);
+  txt = txt.replace(/^(R-[^\n]*?)[ \t]*\n(?:[ \t]*\n)+(?=[ \t]*-[ \t]+\d{3,4}\/\d{2}[A-Z]{3}\d{2}[ \t]*$)/gm, '$1\n')   /* linhas em branco entre o R- e a hora */
+    .replace(/^[ \t]*\*?-{5,}\*?[ \t]*$\n?/gm, '')   /* separador "*-----*" da tela do Sabre */
+    .replace(/^((?:[AXU]AX|[AX]4[GS])[^\n]*[A-Z])\n(AS|XS|SC|MS)[ \t]+(MR|MS|MRS|MISS|CHD|INF)[ \t]*$/gm, '$1$2 $3')   /* final do nome ("…NICHOL" + "AS MR") */
+    .replace(/^[ \t]*\d{1,3}\.[ \t]*(?:MR|MS|MRS|MISS|CHD|INF)[ \t]+[A-Z0-9]{2}\d{3,4}[ \t]+[A-Z][A-Z ]*\/[A-Z ]+?(?:[ \t]+(?:MR|MS|MRS|MISS|CHD|INF))?[ \t]*$\n?/gm, '');   /* linha de nomes da tela de remarks: "29. MS LA3374 NOME/NOME MR" */
   txt = txt.replace(/(\d{3,4}\/\d{2}[A-Z]{3}\d{2})(?=[AX]\d[A-Z][ \t])/g, '$1\n');   /* históricos colados um no outro: a última assinatura fica grudada na primeira linha do próximo */
   txt = txt.replace(/^((?:AS|XS|SC|MS)[ \t]+[^\n]*\/RL[^\n]*)\n\/E[ \t]*$/gm, '$1 /E');   /* "/E" do segmento caiu na linha seguinte */
   txt = txt.replace(/^[ \t]*(?:\d{1,3}\.[ \t]*)?US¥Z\/\d{4,6}[ \t]*$\n?/gm, '');   /* fim do endereço do remark MTO.PURCHASER (continua na linha seguinte) */
@@ -1535,7 +1600,7 @@ function normalizarFormatoCompacto(txt){
   txt = txt.replace(/^[ \t]*\d{1,2}[ \t]+OTH[ \t][^\n]*\n?/gm, '')
     .replace(/^([AX])S[ \t]+OTH[ \t]+([A-Z0-9]{2})[ \t]+(\d{2}[A-Z]{3})[ \t]+[A-Z]{2}\/[A-Z]{2}\d*[ \t]+([^\n]*)$/gm, (m0, a, cia, dt, resto) => `${a}5H  H-SEGMENTO OTH (SERVICO NAO AEREO) ${a === 'A' ? 'ADICIONADO' : 'REMOVIDO'}: ${cia} ${dt} ${resto.trim()}`);
   /* DIVIDED/<assinatura> hhmm/DDMMMYY NOVAPNR: eco do split na tela de remarks; vira remark legível */
-  txt = txt.replace(/^[ \t]*(?:\d{1,3}\.[ \t]*)?DIVIDED\/([A-Z0-9]{4,8})[ \t]+(\d{4})\/(\d{2}[A-Z]{3}\d{2})[ \t]+([A-Z0-9]{5,6})[ \t]*$/gm, 'A5H  H-DIVIDED (SPLIT) POR $1 EM $3 AS $2: NOVA RESERVA $4');
+  txt = txt.replace(/^[ \t]*(?:\d{1,3}\.[ \t]*)?DIVIDED\/([A-Z0-9*]{4,8})[ \t]+(\d{4})\/(\d{2}[A-Z]{3}\d{2})[ \t]+([A-Z0-9]{5,6})[ \t]*$/gm, 'A5H  H-DIVIDED (SPLIT) POR $1 EM $3 AS $2: NOVA RESERVA $4');
   txt = txt.replace(/^[ \t]*NO[ \t]+HIST(?:ORY|ORIA)?[ \t]*$\n?/gim, '');   /* aviso do Sabre: reserva sem histórico (só tela do itinerário) */   /* dados API do passageiro (sem relevância) */
   /* remarks colados da tela de histórico/remarks (HS-, REG-, FOP-, PRTONTKT-, ITINERARY-, com ou sem numeração "1. ") */
   txt = txt.replace(/^([ \t]*\d{1,3}\.[ \t]*QUEUE PLACED[^\n]*\bFOR)[ \t]*\n[ \t]*\d{1,3}\.[ \t]*([^\n]+)$/gm, '$1 $2');   /* remark partido em duas linhas numeradas */
@@ -1726,6 +1791,7 @@ function analisar(){
   if(!raw.trim()){ mostrarErro('Cole o histórico antes de analisar.'); return; }
 
   const linhas = desdobrarHistorico(raw);
+  ULT_ENTRADA = {raw, linhas:linhas.length};
   const paxs = {}, flags = {};
   ALIAS_PAX = {}; TELA = {segs:[], seats:[]}; STATUS_DESC.clear();
   const pendingEvs = [];
@@ -2703,6 +2769,8 @@ function renderTudo({blocos, paxs, flags, fatos, ignoradas}){
   REGRAS.alertas.filter(r => r.ordem >= 20).forEach(alertaDe);
   rodarHooks('alertas', [flags, fatos], 'lista').forEach(a => { if(a) addAlert(a.cls || 'alert-blue', ICONES[a.icone] || svgInfo, String(a.titulo || ''), String(a.desc || '')); });
   alertsHtml = alertasLista.map((a, i) => ({...a, i})).sort((a, b) => a.ord - b.ord || a.i - b.i).map(a => a.html).join('');
+  { const nh = avisoNaoHistorico(ULT_ENTRADA.raw, events.length, ignoradas.length, ULT_ENTRADA.linhas);
+    if(nh) alertsHtml = `<details class="alert-item alert-red sb-nao-hist" open style="border:2px solid var(--red-600,#c62828);border-left-width:8px"><summary><span class="alert-icon">${svgWarn()}</span><span class="alert-title" style="font-weight:700">${esc(nh.titulo)}</span><span class="alert-chev" aria-hidden="true"></span></summary><div class="alert-body"><div class="alert-desc">${esc(nh.desc)}</div></div></details>` + alertsHtml; }
   sigPendentes = agruparSigsDesconhecidas(blocos);
   /* O aviso de assinatura não reconhecida é só para desenvolvedores; para o agente a pendência segue calada para o banco */
   if(sigPendentes.length && ehDesenvolvedor()) alertsHtml = alertaAssinatura(sigPendentes) + alertsHtml;
